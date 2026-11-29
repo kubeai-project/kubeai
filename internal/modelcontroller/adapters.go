@@ -200,6 +200,22 @@ func (r *ModelReconciler) patchServerAdapterLoader(podSpec *corev1.PodSpec, m *v
 		}
 	}
 
+	// The loader reads the same model sources as the server, so it needs the
+	// server's mounts as well. Without them a CA bundle mounted for the model
+	// (AWS_CA_BUNDLE for a private S3 CA, for example) is missing from the
+	// container that downloads the adapter.
+	var serverMounts []corev1.VolumeMount
+	for i := range podSpec.Containers {
+		if podSpec.Containers[i].Name != serverContainerName {
+			continue
+		}
+		for _, mount := range podSpec.Containers[i].VolumeMounts {
+			if mount.Name != adaptersVolName {
+				serverMounts = append(serverMounts, mount)
+			}
+		}
+	}
+
 	loaderContainer := corev1.Container{
 		Name:            loaderContainerName,
 		Image:           image,
@@ -207,12 +223,12 @@ func (r *ModelReconciler) patchServerAdapterLoader(podSpec *corev1.PodSpec, m *v
 		Env:             env,
 		SecurityContext: r.ModelServerPods.ModelContainerSecurityContext,
 		Command:         []string{"sleep", "infinity"},
-		VolumeMounts: []corev1.VolumeMount{
+		VolumeMounts: append([]corev1.VolumeMount{
 			{
 				Name:      adaptersVolName,
 				MountPath: adaptersRootDir,
 			},
-		},
+		}, serverMounts...),
 	}
 	podSpec.Containers = append(podSpec.Containers, loaderContainer)
 	r.modelAuthCredentialsForAllSources().applyToPodSpec(podSpec, len(podSpec.Containers)-1)
