@@ -233,6 +233,7 @@ func (r *ModelReconciler) patchServerAdapterLoader(podSpec *corev1.PodSpec, m *v
 	podSpec.Containers = append(podSpec.Containers, loaderContainer)
 	r.modelAuthCredentialsForAllSources().applyToPodSpec(podSpec, len(podSpec.Containers)-1)
 	r.modelEnvFrom(m).applyToPodSpec(podSpec, len(podSpec.Containers)-1)
+	dedupeVolumeMounts(&podSpec.Containers[len(podSpec.Containers)-1])
 }
 
 func getLabelledAdapters(pod *corev1.Pod) map[string]struct{} {
@@ -243,4 +244,19 @@ func getLabelledAdapters(pod *corev1.Pod) map[string]struct{} {
 		}
 	}
 	return ids
+}
+
+// dedupeVolumeMounts keeps the first mount for each path, so a container that
+// received the same volume through two code paths still mounts it once.
+func dedupeVolumeMounts(c *corev1.Container) {
+	seen := make(map[string]bool, len(c.VolumeMounts))
+	kept := c.VolumeMounts[:0]
+	for _, mount := range c.VolumeMounts {
+		if seen[mount.MountPath] {
+			continue
+		}
+		seen[mount.MountPath] = true
+		kept = append(kept, mount)
+	}
+	c.VolumeMounts = kept
 }

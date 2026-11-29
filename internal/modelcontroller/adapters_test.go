@@ -16,6 +16,7 @@ func TestPatchServerAdapterLoaderCopiesServerMounts(t *testing.T) {
 			Name: serverContainerName,
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: "ca-bundle", MountPath: "/etc/ssl/ca.pem", ReadOnly: true},
+				{Name: "gcp-credentials", MountPath: "/secrets/gcp-credentials"},
 			},
 		}},
 	}
@@ -39,6 +40,13 @@ func TestPatchServerAdapterLoaderCopiesServerMounts(t *testing.T) {
 		if mount.Name == "ca-bundle" && mount.MountPath == "/etc/ssl/ca.pem" {
 			found = true
 		}
+	}
+	seen := map[string]bool{}
+	for _, mount := range loader.VolumeMounts {
+		if seen[mount.MountPath] {
+			t.Errorf("mount path %q is mounted twice: %+v", mount.MountPath, loader.VolumeMounts)
+		}
+		seen[mount.MountPath] = true
 	}
 	if !found {
 		t.Errorf("loader mounts = %+v, want the server's ca-bundle mount", loader.VolumeMounts)
