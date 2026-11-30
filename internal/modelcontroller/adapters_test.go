@@ -19,6 +19,7 @@ func TestPatchServerAdapterLoaderCopiesServerMounts(t *testing.T) {
 				{Name: "gcp-credentials", MountPath: "/secrets/gcp-credentials"},
 			},
 		}},
+		Volumes: []corev1.Volume{{Name: "gcp-credentials"}},
 	}
 	model := &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "m", Namespace: "default"}}
 	model.Spec.Adapters = []v1.Adapter{{}}
@@ -72,6 +73,7 @@ func TestSyncAdapterLoaderMountsPicksUpPatchedServerMounts(t *testing.T) {
 	podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, corev1.VolumeMount{
 		Name: "ca-bundle", MountPath: "/etc/ssl/ca.pem", ReadOnly: true,
 	})
+	podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{Name: "ca-bundle"})
 
 	syncAdapterLoaderMounts(podSpec)
 
@@ -109,6 +111,11 @@ func TestSyncAdapterLoaderMountsKeepsLoaderOnlyMounts(t *testing.T) {
 				},
 			},
 		},
+		Volumes: []corev1.Volume{
+			{Name: adaptersVolName},
+			{Name: "ca-bundle"},
+			{Name: "gcp-credentials"},
+		},
 	}
 
 	syncAdapterLoaderMounts(podSpec)
@@ -126,5 +133,41 @@ func TestSyncAdapterLoaderMountsKeepsLoaderOnlyMounts(t *testing.T) {
 	}
 	if _, ok := mounts["/etc/ssl/ca.pem"]; !ok {
 		t.Errorf("loader mounts = %+v, want the server's ca-bundle mount added", loader.VolumeMounts)
+	}
+}
+
+func TestSyncAdapterLoaderMountsDropsMountsForRemovedVolumes(t *testing.T) {
+	podSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{
+			{
+				Name: serverContainerName,
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: adaptersVolName, MountPath: adaptersRootDir},
+					{Name: "dshm", MountPath: "/dev/shm"},
+				},
+			},
+			{
+				Name: loaderContainerName,
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: adaptersVolName, MountPath: adaptersRootDir},
+					{Name: "dshm", MountPath: "/dev/shm"},
+				},
+			},
+		},
+		Volumes: []corev1.Volume{
+			{Name: adaptersVolName},
+			{Name: "dshm"},
+		},
+	}
+
+	// A jsonPatch removes the server's dshm volume and the mount that uses it.
+	podSpec.Containers[0].VolumeMounts = podSpec.Containers[0].VolumeMounts[:1]
+	podSpec.Volumes = podSpec.Volumes[:1]
+
+	syncAdapterLoaderMounts(podSpec)
+
+	loader := podSpec.Containers[1]
+	if len(loader.VolumeMounts) != 1 || loader.VolumeMounts[0].Name != adaptersVolName {
+		t.Errorf("loader mounts = %+v, want only the adapters mount", loader.VolumeMounts)
 	}
 }

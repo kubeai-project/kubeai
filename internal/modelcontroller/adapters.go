@@ -276,6 +276,21 @@ func syncAdapterLoaderMounts(podSpec *corev1.PodSpec) {
 		}
 	}
 	dedupeVolumeMounts(loaderContainer)
+
+	// A JSON patch may remove a volume the loader still mounts. The API server
+	// rejects a pod whose mount names a volume it does not declare, so drop
+	// mounts for volumes that are gone.
+	volumes := make(map[string]struct{}, len(podSpec.Volumes))
+	for _, volume := range podSpec.Volumes {
+		volumes[volume.Name] = struct{}{}
+	}
+	kept := loaderContainer.VolumeMounts[:0]
+	for _, mount := range loaderContainer.VolumeMounts {
+		if _, ok := volumes[mount.Name]; ok {
+			kept = append(kept, mount)
+		}
+	}
+	loaderContainer.VolumeMounts = kept
 }
 
 func getLabelledAdapters(pod *corev1.Pod) map[string]struct{} {
