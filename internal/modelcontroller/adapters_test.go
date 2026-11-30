@@ -90,3 +90,41 @@ func TestSyncAdapterLoaderMountsPicksUpPatchedServerMounts(t *testing.T) {
 		t.Errorf("loader mounts = %+v, want the adapters mount kept", loader.VolumeMounts)
 	}
 }
+
+func TestSyncAdapterLoaderMountsKeepsLoaderOnlyMounts(t *testing.T) {
+	podSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{
+			{
+				Name: serverContainerName,
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: adaptersVolName, MountPath: adaptersRootDir},
+					{Name: "ca-bundle", MountPath: "/etc/ssl/ca.pem", ReadOnly: true},
+				},
+			},
+			{
+				Name: loaderContainerName,
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: adaptersVolName, MountPath: adaptersRootDir},
+					{Name: "gcp-credentials", MountPath: "/secrets/gcp-credentials"},
+				},
+			},
+		},
+	}
+
+	syncAdapterLoaderMounts(podSpec)
+
+	loader := podSpec.Containers[1]
+	mounts := map[string]corev1.VolumeMount{}
+	for _, mount := range loader.VolumeMounts {
+		if _, ok := mounts[mount.MountPath]; ok {
+			t.Errorf("mount path %q is mounted twice: %+v", mount.MountPath, loader.VolumeMounts)
+		}
+		mounts[mount.MountPath] = mount
+	}
+	if _, ok := mounts["/secrets/gcp-credentials"]; !ok {
+		t.Errorf("loader mounts = %+v, want the loader-only credentials mount kept", loader.VolumeMounts)
+	}
+	if _, ok := mounts["/etc/ssl/ca.pem"]; !ok {
+		t.Errorf("loader mounts = %+v, want the server's ca-bundle mount added", loader.VolumeMounts)
+	}
+}

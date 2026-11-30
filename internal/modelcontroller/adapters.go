@@ -242,27 +242,40 @@ func (r *ModelReconciler) patchServerAdapterLoader(podSpec *corev1.PodSpec, m *v
 // endpoint, and the pod builder runs before those patches.
 func syncAdapterLoaderMounts(podSpec *corev1.PodSpec) {
 	loader := -1
-	var serverMounts []corev1.VolumeMount
 	for i := range podSpec.Containers {
-		switch podSpec.Containers[i].Name {
-		case loaderContainerName:
+		if podSpec.Containers[i].Name == loaderContainerName {
 			loader = i
-		case serverContainerName:
-			for _, mount := range podSpec.Containers[i].VolumeMounts {
-				if mount.Name != adaptersVolName {
-					serverMounts = append(serverMounts, mount)
-				}
-			}
+			break
 		}
 	}
 	if loader < 0 {
 		return
 	}
-	podSpec.Containers[loader].VolumeMounts = append([]corev1.VolumeMount{{
-		Name:      adaptersVolName,
-		MountPath: adaptersRootDir,
-	}}, serverMounts...)
-	dedupeVolumeMounts(&podSpec.Containers[loader])
+
+	// Add the server mounts the loader is missing instead of rebuilding the
+	// list, so mounts that only the loader has, such as the credentials mount
+	// modelAuthCredentialsForAllSources adds, survive the sync.
+	loaderContainer := &podSpec.Containers[loader]
+	mounted := make(map[string]struct{}, len(loaderContainer.VolumeMounts))
+	for _, mount := range loaderContainer.VolumeMounts {
+		mounted[mount.MountPath] = struct{}{}
+	}
+	for i := range podSpec.Containers {
+		if podSpec.Containers[i].Name != serverContainerName {
+			continue
+		}
+		for _, mount := range podSpec.Containers[i].VolumeMounts {
+			if mount.Name == adaptersVolName {
+				continue
+			}
+			if _, ok := mounted[mount.MountPath]; ok {
+				continue
+			}
+			loaderContainer.VolumeMounts = append(loaderContainer.VolumeMounts, mount)
+			mounted[mount.MountPath] = struct{}{}
+		}
+	}
+	dedupeVolumeMounts(loaderContainer)
 }
 
 func getLabelledAdapters(pod *corev1.Pod) map[string]struct{} {
