@@ -200,6 +200,22 @@ func (r *ModelReconciler) patchServerAdapterLoader(podSpec *corev1.PodSpec, m *v
 		}
 	}
 
+	// The loader reads the same model sources as the server, so it needs the
+	// server's mounts as well. Without them a CA bundle mounted for the model
+	// (AWS_CA_BUNDLE for a private S3 CA, for example) is missing from the
+	// container that downloads the adapter.
+	var serverMounts []corev1.VolumeMount
+	for i := range podSpec.Containers {
+		if podSpec.Containers[i].Name != serverContainerName {
+			continue
+		}
+		for _, mount := range podSpec.Containers[i].VolumeMounts {
+			if mount.Name != adaptersVolName {
+				serverMounts = append(serverMounts, mount)
+			}
+		}
+	}
+
 	loaderContainer := corev1.Container{
 		Name:            loaderContainerName,
 		Image:           image,
@@ -207,16 +223,76 @@ func (r *ModelReconciler) patchServerAdapterLoader(podSpec *corev1.PodSpec, m *v
 		Env:             env,
 		SecurityContext: r.ModelServerPods.ModelContainerSecurityContext,
 		Command:         []string{"sleep", "infinity"},
-		VolumeMounts: []corev1.VolumeMount{
+		VolumeMounts: append([]corev1.VolumeMount{
 			{
 				Name:      adaptersVolName,
 				MountPath: adaptersRootDir,
 			},
-		},
+		}, serverMounts...),
 	}
 	podSpec.Containers = append(podSpec.Containers, loaderContainer)
 	r.modelAuthCredentialsForAllSources().applyToPodSpec(podSpec, len(podSpec.Containers)-1)
 	r.modelEnvFrom(m).applyToPodSpec(podSpec, len(podSpec.Containers)-1)
+	dedupeVolumeMounts(&podSpec.Containers[len(podSpec.Containers)-1])
+}
+
+// syncAdapterLoaderMounts gives the adapter loader the server mounts that
+// exist after the model server pod patches are applied. A patch can add a mount
+// the loader needs to download adapters, such as a CA bundle for a private S3
+// endpoint, and the pod builder runs before those patches.
+func syncAdapterLoaderMounts(podSpec *corev1.PodSpec) {
+	loader := -1
+	for i := range podSpec.Containers {
+		if podSpec.Containers[i].Name == loaderContainerName {
+			loader = i
+			break
+		}
+	}
+	if loader < 0 {
+		return
+	}
+
+	loaderContainer := &podSpec.Containers[loader]
+
+	// A JSON patch may remove or replace a volume the loader still mounts. The
+	// API server rejects a pod whose mount names a volume it does not declare,
+	// and a replaced volume can reuse the same mount path, so drop those mounts
+	// before they can block the replacement.
+	volumes := make(map[string]struct{}, len(podSpec.Volumes))
+	for _, volume := range podSpec.Volumes {
+		volumes[volume.Name] = struct{}{}
+	}
+	kept := loaderContainer.VolumeMounts[:0]
+	for _, mount := range loaderContainer.VolumeMounts {
+		if _, ok := volumes[mount.Name]; ok {
+			kept = append(kept, mount)
+		}
+	}
+	loaderContainer.VolumeMounts = kept
+
+	// Add the server mounts the loader is missing instead of rebuilding the
+	// list, so mounts that only the loader has, such as the credentials mount
+	// modelAuthCredentialsForAllSources adds, survive the sync.
+	mounted := make(map[string]struct{}, len(loaderContainer.VolumeMounts))
+	for _, mount := range loaderContainer.VolumeMounts {
+		mounted[mount.MountPath] = struct{}{}
+	}
+	for i := range podSpec.Containers {
+		if podSpec.Containers[i].Name != serverContainerName {
+			continue
+		}
+		for _, mount := range podSpec.Containers[i].VolumeMounts {
+			if mount.Name == adaptersVolName {
+				continue
+			}
+			if _, ok := mounted[mount.MountPath]; ok {
+				continue
+			}
+			loaderContainer.VolumeMounts = append(loaderContainer.VolumeMounts, mount)
+			mounted[mount.MountPath] = struct{}{}
+		}
+	}
+	dedupeVolumeMounts(loaderContainer)
 }
 
 func getLabelledAdapters(pod *corev1.Pod) map[string]struct{} {
@@ -227,4 +303,19 @@ func getLabelledAdapters(pod *corev1.Pod) map[string]struct{} {
 		}
 	}
 	return ids
+}
+
+// dedupeVolumeMounts keeps the first mount for each path, so a container that
+// received the same volume through two code paths still mounts it once.
+func dedupeVolumeMounts(c *corev1.Container) {
+	seen := make(map[string]bool, len(c.VolumeMounts))
+	kept := c.VolumeMounts[:0]
+	for _, mount := range c.VolumeMounts {
+		if seen[mount.MountPath] {
+			continue
+		}
+		seen[mount.MountPath] = true
+		kept = append(kept, mount)
+	}
+	c.VolumeMounts = kept
 }

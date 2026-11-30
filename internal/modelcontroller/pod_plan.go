@@ -46,6 +46,9 @@ func (r *ModelReconciler) calculatePodPlan(allPods *corev1.PodList, model *kubea
 	if err := applyJSONPatchToPod(r.ModelServerPods.JSONPatches, podForModel); err != nil {
 		return nil, err
 	}
+	// The loader downloads the adapters, so it needs the mounts the patches
+	// just added to the server container.
+	syncAdapterLoaderMounts(&podForModel.Spec)
 
 	expectedHash := k8sutils.PodHash(podForModel.Spec)
 	podForModel.GenerateName = fmt.Sprintf("model-%s-%s-", model.Name, expectedHash)
