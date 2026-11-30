@@ -171,3 +171,45 @@ func TestSyncAdapterLoaderMountsDropsMountsForRemovedVolumes(t *testing.T) {
 		t.Errorf("loader mounts = %+v, want only the adapters mount", loader.VolumeMounts)
 	}
 }
+
+func TestSyncAdapterLoaderMountsHandlesReplacedVolumeAtSamePath(t *testing.T) {
+	podSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{
+			{
+				Name: serverContainerName,
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: adaptersVolName, MountPath: adaptersRootDir},
+					{Name: "ca-bundle", MountPath: "/etc/ssl/ca.pem", ReadOnly: true},
+				},
+			},
+			{
+				Name: loaderContainerName,
+				VolumeMounts: []corev1.VolumeMount{
+					{Name: adaptersVolName, MountPath: adaptersRootDir},
+					{Name: "ca-bundle", MountPath: "/etc/ssl/ca.pem", ReadOnly: true},
+				},
+			},
+		},
+		Volumes: []corev1.Volume{
+			{Name: adaptersVolName},
+			{Name: "ca-bundle"},
+		},
+	}
+
+	// A jsonPatch swaps ca-bundle for rotated-ca at the same mount path.
+	podSpec.Containers[0].VolumeMounts[1].Name = "rotated-ca"
+	podSpec.Volumes[1].Name = "rotated-ca"
+
+	syncAdapterLoaderMounts(podSpec)
+
+	loader := podSpec.Containers[1]
+	found := false
+	for _, mount := range loader.VolumeMounts {
+		if mount.MountPath == "/etc/ssl/ca.pem" {
+			found = mount.Name == "rotated-ca"
+		}
+	}
+	if !found {
+		t.Errorf("loader mounts = %+v, want the replacement rotated-ca mount", loader.VolumeMounts)
+	}
+}

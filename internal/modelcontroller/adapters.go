@@ -252,10 +252,27 @@ func syncAdapterLoaderMounts(podSpec *corev1.PodSpec) {
 		return
 	}
 
+	loaderContainer := &podSpec.Containers[loader]
+
+	// A JSON patch may remove or replace a volume the loader still mounts. The
+	// API server rejects a pod whose mount names a volume it does not declare,
+	// and a replaced volume can reuse the same mount path, so drop those mounts
+	// before they can block the replacement.
+	volumes := make(map[string]struct{}, len(podSpec.Volumes))
+	for _, volume := range podSpec.Volumes {
+		volumes[volume.Name] = struct{}{}
+	}
+	kept := loaderContainer.VolumeMounts[:0]
+	for _, mount := range loaderContainer.VolumeMounts {
+		if _, ok := volumes[mount.Name]; ok {
+			kept = append(kept, mount)
+		}
+	}
+	loaderContainer.VolumeMounts = kept
+
 	// Add the server mounts the loader is missing instead of rebuilding the
 	// list, so mounts that only the loader has, such as the credentials mount
 	// modelAuthCredentialsForAllSources adds, survive the sync.
-	loaderContainer := &podSpec.Containers[loader]
 	mounted := make(map[string]struct{}, len(loaderContainer.VolumeMounts))
 	for _, mount := range loaderContainer.VolumeMounts {
 		mounted[mount.MountPath] = struct{}{}
@@ -276,21 +293,6 @@ func syncAdapterLoaderMounts(podSpec *corev1.PodSpec) {
 		}
 	}
 	dedupeVolumeMounts(loaderContainer)
-
-	// A JSON patch may remove a volume the loader still mounts. The API server
-	// rejects a pod whose mount names a volume it does not declare, so drop
-	// mounts for volumes that are gone.
-	volumes := make(map[string]struct{}, len(podSpec.Volumes))
-	for _, volume := range podSpec.Volumes {
-		volumes[volume.Name] = struct{}{}
-	}
-	kept := loaderContainer.VolumeMounts[:0]
-	for _, mount := range loaderContainer.VolumeMounts {
-		if _, ok := volumes[mount.Name]; ok {
-			kept = append(kept, mount)
-		}
-	}
-	loaderContainer.VolumeMounts = kept
 }
 
 func getLabelledAdapters(pod *corev1.Pod) map[string]struct{} {
