@@ -236,6 +236,35 @@ func (r *ModelReconciler) patchServerAdapterLoader(podSpec *corev1.PodSpec, m *v
 	dedupeVolumeMounts(&podSpec.Containers[len(podSpec.Containers)-1])
 }
 
+// syncAdapterLoaderMounts gives the adapter loader the server mounts that
+// exist after the model server pod patches are applied. A patch can add a mount
+// the loader needs to download adapters, such as a CA bundle for a private S3
+// endpoint, and the pod builder runs before those patches.
+func syncAdapterLoaderMounts(podSpec *corev1.PodSpec) {
+	loader := -1
+	var serverMounts []corev1.VolumeMount
+	for i := range podSpec.Containers {
+		switch podSpec.Containers[i].Name {
+		case loaderContainerName:
+			loader = i
+		case serverContainerName:
+			for _, mount := range podSpec.Containers[i].VolumeMounts {
+				if mount.Name != adaptersVolName {
+					serverMounts = append(serverMounts, mount)
+				}
+			}
+		}
+	}
+	if loader < 0 {
+		return
+	}
+	podSpec.Containers[loader].VolumeMounts = append([]corev1.VolumeMount{{
+		Name:      adaptersVolName,
+		MountPath: adaptersRootDir,
+	}}, serverMounts...)
+	dedupeVolumeMounts(&podSpec.Containers[loader])
+}
+
 func getLabelledAdapters(pod *corev1.Pod) map[string]struct{} {
 	ids := make(map[string]struct{})
 	for k := range pod.Labels {

@@ -52,3 +52,41 @@ func TestPatchServerAdapterLoaderCopiesServerMounts(t *testing.T) {
 		t.Errorf("loader mounts = %+v, want the server's ca-bundle mount", loader.VolumeMounts)
 	}
 }
+
+func TestSyncAdapterLoaderMountsPicksUpPatchedServerMounts(t *testing.T) {
+	r := &ModelReconciler{}
+	podSpec := &corev1.PodSpec{
+		Containers: []corev1.Container{{
+			Name: serverContainerName,
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "gcp-credentials", MountPath: "/secrets/gcp-credentials"},
+			},
+		}},
+	}
+	model := &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "m", Namespace: "default"}}
+	model.Spec.Adapters = []v1.Adapter{{}}
+
+	r.patchServerAdapterLoader(podSpec, model, "loader:latest")
+
+	// A JSON patch adds the CA mount after the pod was built.
+	podSpec.Containers[0].VolumeMounts = append(podSpec.Containers[0].VolumeMounts, corev1.VolumeMount{
+		Name: "ca-bundle", MountPath: "/etc/ssl/ca.pem", ReadOnly: true,
+	})
+
+	syncAdapterLoaderMounts(podSpec)
+
+	loader := podSpec.Containers[len(podSpec.Containers)-1]
+	mounts := map[string]corev1.VolumeMount{}
+	for _, mount := range loader.VolumeMounts {
+		if _, ok := mounts[mount.MountPath]; ok {
+			t.Errorf("mount path %q is mounted twice: %+v", mount.MountPath, loader.VolumeMounts)
+		}
+		mounts[mount.MountPath] = mount
+	}
+	if _, ok := mounts["/etc/ssl/ca.pem"]; !ok {
+		t.Errorf("loader mounts = %+v, want the patched ca-bundle mount", loader.VolumeMounts)
+	}
+	if m, ok := mounts[adaptersRootDir]; !ok || m.Name != adaptersVolName {
+		t.Errorf("loader mounts = %+v, want the adapters mount kept", loader.VolumeMounts)
+	}
+}
