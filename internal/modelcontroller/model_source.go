@@ -71,7 +71,21 @@ func (c *modelSourcePodAdditions) append(other *modelSourcePodAdditions) {
 func (c *modelSourcePodAdditions) applyToPodSpec(spec *corev1.PodSpec, containerIndex int) {
 	spec.Containers[containerIndex].EnvFrom = append(spec.Containers[containerIndex].EnvFrom, c.envFrom...)
 	spec.Containers[containerIndex].Env = append(spec.Containers[containerIndex].Env, c.env...)
-	spec.Volumes = append(spec.Volumes, c.volumes...)
+	// The API server rejects a pod with two volumes of the same name. When the
+	// same source additions are applied twice (the adapter loader patch adds
+	// the GCS credentials volume, then the model source adds it again) keep the
+	// volume already on the spec.
+	existingVolumes := make(map[string]struct{}, len(spec.Volumes))
+	for _, volume := range spec.Volumes {
+		existingVolumes[volume.Name] = struct{}{}
+	}
+	for _, volume := range c.volumes {
+		if _, ok := existingVolumes[volume.Name]; ok {
+			continue
+		}
+		existingVolumes[volume.Name] = struct{}{}
+		spec.Volumes = append(spec.Volumes, volume)
+	}
 	spec.Containers[containerIndex].VolumeMounts = append(spec.Containers[containerIndex].VolumeMounts, c.volumeMounts...)
 	spec.ImagePullSecrets = append(spec.ImagePullSecrets, c.imagePullSecrets...)
 	spec.InitContainers = append(spec.InitContainers, c.initContainers...)

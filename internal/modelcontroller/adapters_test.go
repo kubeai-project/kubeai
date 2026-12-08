@@ -52,6 +52,44 @@ func TestPatchServerAdapterLoaderCopiesServerMounts(t *testing.T) {
 	if !found {
 		t.Errorf("loader mounts = %+v, want the server's ca-bundle mount", loader.VolumeMounts)
 	}
+
+	// The loader patch adds the GCS credentials volume; it must not duplicate
+	// the one the server pod already carries (the API server rejects duplicate
+	// volume names).
+	seenVolumes := map[string]bool{}
+	for _, volume := range podSpec.Volumes {
+		if seenVolumes[volume.Name] {
+			t.Errorf("volume %q is declared twice: %+v", volume.Name, podSpec.Volumes)
+		}
+		seenVolumes[volume.Name] = true
+	}
+}
+
+func TestVLLMPodForModelGCSWithAdaptersHasNoDuplicateVolumes(t *testing.T) {
+	r := &ModelReconciler{}
+	model := &v1.Model{ObjectMeta: metav1.ObjectMeta{Name: "m", Namespace: "default"}}
+	model.Spec.URL = "gs://bucket/model"
+	model.Spec.Adapters = []v1.Adapter{{}}
+
+	src, err := r.parseModelSource(model.Spec.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pod := r.vLLMPodForModel(model, ModelConfig{Source: src})
+
+	// The loader patch and the GCS source both add a gcp-credentials volume;
+	// the assembled pod must declare it exactly once.
+	seen := map[string]bool{}
+	for _, volume := range pod.Spec.Volumes {
+		if seen[volume.Name] {
+			t.Errorf("volume %q is declared twice: %+v", volume.Name, pod.Spec.Volumes)
+		}
+		seen[volume.Name] = true
+	}
+	if !seen["gcp-credentials"] {
+		t.Errorf("volumes = %+v, want gcp-credentials present", pod.Spec.Volumes)
+	}
 }
 
 func TestSyncAdapterLoaderMountsPicksUpPatchedServerMounts(t *testing.T) {
