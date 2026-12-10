@@ -1,0 +1,34 @@
+# Reference Helm values for Azure Kubernetes Service (AKS)
+# Mirrors charts/kubeai/values-eks.yaml and charts/kubeai/values-gke.yaml
+#
+# Usage:
+#   helm upgrade --install kubeai kubeai/kubeai -f values-aks.yaml --wait
+
+resourceProfiles:
+  nvidia-gpu-t4:
+    imageName: "nvidia-gpu"
+    nodeSelector:
+      node.kubernetes.io/instance-type: "Standard_NC8as_T4_v3"
+  nvidia-gpu-a10:
+    imageName: "nvidia-gpu"
+    nodeSelector:
+      node.kubernetes.io/instance-type: "Standard_NV36ads_A10_v5"
+  nvidia-gpu-a100-80gb:
+    imageName: "nvidia-gpu"
+    nodeSelector:
+      node.kubernetes.io/instance-type: "Standard_NC24ads_A100_v4"
+  nvidia-gpu-h100:
+    imageName: "nvidia-gpu"
+    nodeSelector:
+      node.kubernetes.io/instance-type: "Standard_NC40ads_H100_v5"
+
+cacheProfiles:
+  azurefiles-ssd-v2:
+    sharedFilesystem:
+      storageClassName: "azurefiles-ai-nfs-v2"
+      # Azure Files Premium SSD requires >= 100Gi; 10Ti supports up to 5,625 MiB/s on Provisioned v2
+      storageSize: "10Ti"
+  azurefiles-ssd-v1:
+    sharedFilesystem:
+      storageClassName: "azurefiles-ai-nfs"
+      storageSize: "10Ti"
