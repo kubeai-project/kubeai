@@ -47,7 +47,7 @@ func (r *ModelReconciler) calculatePodPlan(allPods *corev1.PodList, model *kubea
 		return nil, err
 	}
 
-	expectedHash := k8sutils.PodHash(podForModel.Spec)
+	expectedHash := modelPodHash(podForModel.Spec, model)
 	podForModel.GenerateName = fmt.Sprintf("model-%s-%s-", model.Name, expectedHash)
 	k8sutils.SetLabel(podForModel, kubeaiv1.PodHashLabel, expectedHash)
 
