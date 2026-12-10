@@ -158,6 +158,31 @@ func TestModelFiles(t *testing.T) {
 		assert.True(t, newFileMountFound, "Server container should mount new file")
 	}, 15*time.Second, time.Second/10, "New Pod should be created with updated volume mounts")
 
+	// Change only the content of a file. The Pod spec stays the same, but the
+	// subPath mounts never see ConfigMap updates, so the Pod must be replaced.
+	oldPodName := pod.Name
+	oldPodHash := pod.Labels[kubeaiv1.PodHashLabel]
+	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		if !assert.NoError(t, testK8sClient.Get(testCtx, client.ObjectKeyFromObject(m), m)) {
+			return
+		}
+		m.Spec.Files[0].Content = "Content-only update"
+		assert.NoError(t, testK8sClient.Update(testCtx, m))
+	}, 2*time.Second, time.Second/10, "Update only the content of a file")
+
+	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		podList := &corev1.PodList{}
+		if !assert.NoError(t, testK8sClient.List(testCtx, podList, client.InNamespace(testNS), client.MatchingLabels{"model": m.Name})) {
+			return
+		}
+		if !assert.Len(t, podList.Items, 1) {
+			return
+		}
+		pod = &podList.Items[0]
+		assert.NotEqual(t, oldPodName, pod.Name, "Pod should be replaced")
+		assert.NotEqual(t, oldPodHash, pod.Labels[kubeaiv1.PodHashLabel], "Pod hash should change")
+	}, 15*time.Second, time.Second/10, "Pod should be replaced after a content-only file update")
+
 	// Test updating files to empty
 	require.EventuallyWithT(t, func(t *assert.CollectT) {
 		if !assert.NoError(t, testK8sClient.Get(testCtx, client.ObjectKeyFromObject(m), m)) {
