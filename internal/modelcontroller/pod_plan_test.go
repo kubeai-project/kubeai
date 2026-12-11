@@ -1,6 +1,8 @@
 package modelcontroller
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +15,12 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 const (
@@ -86,12 +93,15 @@ func Test_calculatePodPlan(t *testing.T) {
 	}
 
 	cases := []struct {
-		name           string
-		replicas       int32
-		pods           []corev1.Pod
-		wantNCreations int
-		wantDeletions  []string
-		jsonPatches    []config.JSONPatch
+		name               string
+		replicas           int32
+		pods               []corev1.Pod
+		observedTerminalAt map[string]time.Time
+		wantNCreations     int
+		wantDeletions      []string
+		wantPrunes         []string
+		wantRemain         []string
+		jsonPatches        []config.JSONPatch
 	}{
 		{
 			name: "do nothing",
@@ -166,6 +176,225 @@ func Test_calculatePodPlan(t *testing.T) {
 			wantNCreations: 1,   // still needs 1 more pod to reach replicas=3
 			wantDeletions:  nil, // terminating pod should NOT be re-deleted
 		},
+		{
+			name:     "failed pod with matching hash triggers replacement without deleting failed pod",
+			replicas: 1,
+			pods: []corev1.Pod{
+				func() corev1.Pod {
+					p := testPod("failed-pod", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					return p
+				}(),
+			},
+			wantNCreations: 1,
+			wantDeletions:  nil,
+			wantRemain:     []string{},
+		},
+		{
+			name:     "succeeded pod with matching hash triggers replacement without deleting succeeded pod",
+			replicas: 1,
+			pods: []corev1.Pod{
+				func() corev1.Pod {
+					p := testPod("succeeded-pod", expectedHash, unready)
+					p.Status.Phase = corev1.PodSucceeded
+					return p
+				}(),
+			},
+			wantNCreations: 1,
+			wantDeletions:  nil,
+			wantRemain:     []string{},
+		},
+		{
+			name:     "pending replacement alongside retained failed pod creates nothing",
+			replicas: 1,
+			pods: []corev1.Pod{
+				func() corev1.Pod {
+					p := testPod("failed-pod", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("pending-replacement", expectedHash, unready)
+					p.Status.Phase = corev1.PodPending
+					return p
+				}(),
+			},
+			wantNCreations: 0,
+			wantDeletions:  nil,
+			wantRemain:     []string{"pending-replacement"},
+		},
+		{
+			name:     "old-hash failed pod does not trigger rollout surge",
+			replicas: 1,
+			pods: []corev1.Pod{
+				func() corev1.Pod {
+					p := testPod("old-failed", "old-hash", unready)
+					p.Status.Phase = corev1.PodFailed
+					return p
+				}(),
+				testPod("ready-new", expectedHash, ready),
+			},
+			wantNCreations: 0,
+			wantDeletions:  nil,
+			wantRemain:     []string{"ready-new"},
+		},
+		{
+			name:     "retains up to 3 terminal pods without pruning",
+			replicas: 1,
+			pods: []corev1.Pod{
+				testPod("ready-1", expectedHash, ready),
+				func() corev1.Pod {
+					p := testPod("failed-1", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(1 * time.Minute))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("failed-2", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(2 * time.Minute))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("failed-3", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(3 * time.Minute))
+					return p
+				}(),
+			},
+			wantNCreations: 0,
+			wantDeletions:  nil,
+		},
+		{
+			name:     "prunes oldest terminal pods beyond retention cap of 3",
+			replicas: 1,
+			pods: []corev1.Pod{
+				testPod("ready-1", expectedHash, ready),
+				func() corev1.Pod {
+					p := testPod("failed-newest", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(5 * time.Minute))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("failed-oldest-1", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(1 * time.Minute))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("succeeded-oldest-2", expectedHash, unready)
+					p.Status.Phase = corev1.PodSucceeded
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(2 * time.Minute))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("failed-3", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(3 * time.Minute))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("failed-4", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(4 * time.Minute))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("terminating-failed", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = testOldTS
+					now := metav1.Now()
+					p.DeletionTimestamp = &now
+					return p
+				}(),
+			},
+			wantNCreations: 0,
+			wantDeletions:  nil,
+			wantPrunes:     []string{"failed-oldest-1", "succeeded-oldest-2"},
+		},
+		{
+			name:     "retains recently-failed long-running pod over older failures",
+			replicas: 1,
+			pods: []corev1.Pod{
+				testPod("ready-1", expectedHash, ready),
+				func() corev1.Pod {
+					// Created long ago, but failed most recently on node reboot.
+					p := testPod("long-running-just-failed", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(-30 * 24 * time.Hour))
+					p.Status.ContainerStatuses = []corev1.ContainerStatus{
+						{
+							Name: serverContainerName,
+							State: corev1.ContainerState{
+								Terminated: &corev1.ContainerStateTerminated{
+									FinishedAt: testYoungTS,
+								},
+							},
+						},
+					}
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("older-failure-1", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(-10 * 24 * time.Hour))
+					p.Status.Conditions = []corev1.PodCondition{
+						{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(testOldTS.Add(-10 * 24 * time.Hour))},
+					}
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("older-failure-2", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(-9 * 24 * time.Hour))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("older-failure-3", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(-8 * 24 * time.Hour))
+					return p
+				}(),
+			},
+			wantNCreations: 0,
+			wantDeletions:  nil,
+			wantPrunes:     []string{"older-failure-1"},
+		},
+		{
+			name:     "replaces missing active replica and prunes excess 4th failed pod",
+			replicas: 1,
+			pods: []corev1.Pod{
+				func() corev1.Pod {
+					p := testPod("failed-1", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(1 * time.Minute))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("failed-2", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(2 * time.Minute))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("failed-3", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(3 * time.Minute))
+					return p
+				}(),
+				func() corev1.Pod {
+					p := testPod("failed-4", expectedHash, unready)
+					p.Status.Phase = corev1.PodFailed
+					p.CreationTimestamp = metav1.NewTime(testOldTS.Add(4 * time.Minute))
+					return p
+				}(),
+			},
+			wantNCreations: 1,
+			wantDeletions:  nil,
+			wantPrunes:     []string{"failed-1"},
+			wantRemain:     []string{},
+		},
 	}
 
 	for _, c := range cases {
@@ -174,7 +403,11 @@ func Test_calculatePodPlan(t *testing.T) {
 			if c.jsonPatches != nil {
 				r.ModelServerPods.JSONPatches = c.jsonPatches
 			}
-			plan, err := r.calculatePodPlan(&corev1.PodList{Items: c.pods}, model, modelConfig)
+			testModel := model.DeepCopy()
+			if c.replicas > 0 {
+				testModel.Spec.Replicas = ptr.To(c.replicas)
+			}
+			plan, err := r.calculatePodPlan(&corev1.PodList{Items: c.pods}, testModel, modelConfig, c.observedTerminalAt)
 			require.NoError(t, err)
 			detailsCSV := strings.Join(plan.details, ", ")
 			require.Lenf(t, plan.toCreate, c.wantNCreations, "Unexpected creation count, details: %v", detailsCSV)
@@ -184,8 +417,79 @@ func Test_calculatePodPlan(t *testing.T) {
 			}
 			require.Lenf(t, deletionNames, len(c.wantDeletions), "Unexpected deletion count, details: %v", detailsCSV)
 			require.Equalf(t, c.wantDeletions, deletionNames, "Unexpected deleteion names, details: %v", detailsCSV)
+			var pruneNames []string
+			for _, p := range plan.toPrune {
+				pruneNames = append(pruneNames, p.Name)
+			}
+			require.Lenf(t, pruneNames, len(c.wantPrunes), "Unexpected prune count, details: %v", detailsCSV)
+			require.Equalf(t, c.wantPrunes, pruneNames, "Unexpected prune names, details: %v", detailsCSV)
+			if c.wantRemain != nil {
+				remainNames := make([]string, 0, len(plan.toRemain))
+				for _, p := range plan.toRemain {
+					remainNames = append(remainNames, p.Name)
+				}
+				require.ElementsMatchf(t, c.wantRemain, remainNames, "Unexpected remaining pods, details: %v", detailsCSV)
+			}
 		})
 	}
+}
+
+func Test_podPlan_execute_PruneFailureDoesNotBlockCreate(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, v1.AddToScheme(scheme))
+
+	model := &v1.Model{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-mdl",
+			Namespace: "default",
+			UID:       "model-uid-1",
+		},
+	}
+	prunedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "old-failed",
+			Namespace: "default",
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(model, prunedPod).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if obj.GetName() == prunedPod.Name {
+					return errors.New("admission webhook denied deletion")
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	plan := &podPlan{
+		model: model,
+		toCreate: []*corev1.Pod{
+			{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "replacement-pod",
+					Namespace: "default",
+				},
+			},
+		},
+		toPrune: []*corev1.Pod{prunedPod},
+	}
+
+	changed, err := plan.execute(context.Background(), cl, scheme)
+	require.NoError(t, err)
+	require.True(t, changed)
+
+	var created corev1.Pod
+	require.NoError(t, cl.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: "replacement-pod"}, &created))
+
+	pruned, pruneErr := plan.prune(context.Background(), cl)
+	require.Error(t, pruneErr)
+	require.False(t, pruned)
 }
 
 func Test_sortPodsByDeletionOrder(t *testing.T) {

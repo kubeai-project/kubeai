@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,6 +70,8 @@ type ModelReconciler struct {
 	ModelServerPods         config.ModelServerPods
 	ModelLoaders            config.ModelLoading
 	ModelRollouts           config.ModelRollouts
+
+	podFailureBackoff *podFailureBackoff
 }
 
 func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res ctrl.Result, resErr error) {
@@ -77,7 +80,11 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 
 	model := &kubeaiv1.Model{}
 	if err := r.Get(ctx, req.NamespacedName, model); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			r.getPodFailureBackoff().forget(req.NamespacedName.String())
+			return ctrl.Result{}, nil
+		}
+		return ctrl.Result{}, err
 	}
 
 	status0 := model.Status.DeepCopy()
@@ -115,6 +122,7 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 	}
 
 	if model.DeletionTimestamp != nil {
+		r.getPodFailureBackoff().forget(req.NamespacedName.String())
 		// Get rid of all Pods for the Model.
 		// This should help avoid any issues with cache cleanup.
 		if err := r.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(model.Namespace), client.MatchingLabels{
@@ -165,14 +173,18 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 		return ctrl.Result{}, fmt.Errorf("listing all node pools: %w", err)
 	}
 
-	// Summarize all pods.
-	var readyPods int32
+	// Summarize active pods (excluding terminating and terminal Failed/Succeeded pods).
+	var activePods, readyPods int32
 	for _, pod := range allPods.Items {
+		if !k8sutils.PodIsActive(&pod) {
+			continue
+		}
+		activePods++
 		if k8sutils.PodIsReady(&pod) {
 			readyPods++
 		}
 	}
-	model.Status.Replicas.All = int32(len(allPods.Items))
+	model.Status.Replicas.All = activePods
 	model.Status.Replicas.Ready = readyPods
 
 	scaled := false
@@ -186,32 +198,71 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 		}
 	}()
 
-	plan, err := r.calculatePodPlan(allPods, model, modelConfig)
+	modelKey := req.NamespacedName.String()
+	observedTerminalAt := r.getPodFailureBackoff().observeTerminalPods(modelKey, allPods.Items)
+
+	plan, err := r.calculatePodPlan(allPods, model, modelConfig, observedTerminalAt)
 	if err != nil {
 		log.Error(err, "Failed to calculate pod plan")
 		return ctrl.Result{}, nil
 	}
 
+	requeueAfter := r.getPodFailureBackoff().evaluate(modelKey, plan)
+	if requeueAfter > 0 && len(plan.toCreate) > 0 {
+		log.Info("Backing off pod creation after consecutive terminal pod failures",
+			"modelName", model.Name,
+			"requeueAfter", requeueAfter,
+			"suppressedCreations", len(plan.toCreate))
+		plan.deferCreations(requeueAfter)
+	}
+
+	var execErr error
 	if plan.containsActions() {
 		var err error
 		scaled, err = plan.execute(ctx, r.Client, r.Scheme)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("executing pod plan: %w", err)
+			execErr = fmt.Errorf("executing pod plan: %w", err)
 		}
 	}
 
-	if err := r.reconcileAdapters(ctx, plan.toRemain, model.Spec.Adapters); err != nil {
-		if errors.Is(err, errReturnEarly) {
-			return ctrl.Result{}, nil
+	var adapterErr error
+	if execErr == nil {
+		if err := r.reconcileAdapters(ctx, plan.toRemain, model.Spec.Adapters); err != nil {
+			if !errors.Is(err, errReturnEarly) {
+				adapterErr = fmt.Errorf("reconciling adapters: %w", err)
+			}
 		}
-		return ctrl.Result{}, fmt.Errorf("reconciling adapters: %w", err)
 	}
 
-	return ctrl.Result{}, nil
+	// Attempt excess terminal pod pruning even if replacement creation failed
+	// (e.g., full count/pods quota) so cleanup can free a slot for the next
+	// retry while keeping creation ahead of pruning.
+	var pruneErr error
+	if len(plan.toPrune) > 0 {
+		var pruned bool
+		pruned, pruneErr = plan.prune(ctx, r.Client)
+		if pruned {
+			scaled = true
+		}
+	}
+
+	if err := errors.Join(execErr, adapterErr, pruneErr); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
+}
+
+func (r *ModelReconciler) getPodFailureBackoff() *podFailureBackoff {
+	if r.podFailureBackoff == nil {
+		r.podFailureBackoff = newPodFailureBackoff(defaultPodFailureInitialBackoff, defaultPodFailureMaxBackoff, clock.RealClock{})
+	}
+	return r.podFailureBackoff
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *ModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.getPodFailureBackoff()
 	// TODO: Set Model concurrency. Pod rollouts can be slow.
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&kubeaiv1.Model{}).
