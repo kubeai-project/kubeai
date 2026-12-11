@@ -41,7 +41,7 @@ func makeTestPlan(hash string, desired, readyMatching int32, createCount int, te
 
 func TestPodFailureBackoff_ExponentialAndCap(t *testing.T) {
 	clk := clocktesting.NewFakeClock(time.Date(2026, 12, 11, 16, 0, 0, 0, time.UTC))
-	b := newPodFailureBackoff(5*time.Second, 5*time.Minute, clk)
+	b := newPodFailureBackoff(clk)
 	const key = "default/m1"
 	const hash = "hash-1"
 
@@ -90,7 +90,7 @@ func TestPodFailureBackoff_ExponentialAndCap(t *testing.T) {
 
 func TestPodFailureBackoff_ResetsOnRecoveryHashChangeAndManualDelete(t *testing.T) {
 	clk := clocktesting.NewFakeClock(time.Date(2026, 12, 11, 16, 0, 0, 0, time.UTC))
-	b := newPodFailureBackoff(5*time.Second, 5*time.Minute, clk)
+	b := newPodFailureBackoff(clk)
 	const key = "default/m1"
 
 	// Trigger backoff (1st immediate, 2nd -> 5s).
@@ -133,7 +133,7 @@ func TestPodFailureBackoff_ResetsOnRecoveryHashChangeAndManualDelete(t *testing.
 
 func TestPodFailureBackoff_PartialReadinessDoesNotReset(t *testing.T) {
 	clk := clocktesting.NewFakeClock(time.Date(2026, 12, 11, 16, 0, 0, 0, time.UTC))
-	b := newPodFailureBackoff(5*time.Second, 5*time.Minute, clk)
+	b := newPodFailureBackoff(clk)
 	const key = "default/m-multi"
 	const hash = "hash-1"
 
@@ -151,7 +151,7 @@ func TestPodFailureBackoff_PartialReadinessDoesNotReset(t *testing.T) {
 
 func TestPodFailureBackoff_QuietPeriodExpiry(t *testing.T) {
 	clk := clocktesting.NewFakeClock(time.Date(2026, 12, 11, 16, 0, 0, 0, time.UTC))
-	b := newPodFailureBackoff(5*time.Second, 5*time.Minute, clk)
+	b := newPodFailureBackoff(clk)
 	const key = "default/m-expire"
 	const hash = "hash-1"
 
@@ -168,4 +168,61 @@ func TestPodFailureBackoff_QuietPeriodExpiry(t *testing.T) {
 	// forget deletes the model's tracked entry.
 	b.forget(key)
 	require.NotContains(t, b.entries, key)
+}
+
+func TestPodFailureBackoff_ResetsWhenScaleDownSatisfiesTargetWithNewFailure(t *testing.T) {
+	clk := clocktesting.NewFakeClock(time.Date(2026, 12, 11, 16, 0, 0, 0, time.UTC))
+	b := newPodFailureBackoff(clk)
+	const key = "default/m-scaledown-reset"
+	const hash = "hash-1"
+
+	// 2 desired replicas: 1 Ready, 2nd replica fails twice -> enters 5s backoff.
+	p1 := failedTestPod("p1")
+	p2 := failedTestPod("p2")
+	require.Zero(t, b.evaluate(key, makeTestPlan(hash, 2, 1, 1, p1)))
+	require.Equal(t, 5*time.Second, b.evaluate(key, makeTestPlan(hash, 2, 1, 1, p1, p2)))
+
+	// Model scales down to 1 while a new replacement (p3) also fails in the same snapshot.
+	// The 1 Ready replica already satisfies desired=1 with no creations needed -> backoff resets.
+	p3 := failedTestPod("p3")
+	require.Zero(t, b.evaluate(key, makeTestPlan(hash, 1, 1, 0, p1, p2, p3)))
+
+	// If the remaining Ready replica later fails, replacement must happen immediately (0 delay).
+	p4 := failedTestPod("p4")
+	require.Zero(t, b.evaluate(key, makeTestPlan(hash, 1, 0, 1, p2, p3, p4)))
+}
+
+func TestPodFailureBackoff_RollbackDoesNotRearmFromRetainedTerminalPods(t *testing.T) {
+	clk := clocktesting.NewFakeClock(time.Date(2026, 12, 11, 16, 0, 0, 0, time.UTC))
+	b := newPodFailureBackoff(clk)
+	const key = "default/m-rollback"
+
+	pA1 := failedTestPod("pA1")
+	pA2 := failedTestPod("pA2")
+
+	// Hash A fails twice -> armed and in 5s backoff.
+	b.observeTerminalPods(key, []corev1.Pod{pA1})
+	require.Zero(t, b.evaluate(key, makeTestPlan("hash-A", 1, 0, 1, pA1)))
+	b.observeTerminalPods(key, []corev1.Pod{pA1, pA2})
+	require.Equal(t, 5*time.Second, b.evaluate(key, makeTestPlan("hash-A", 1, 0, 1, pA1, pA2)))
+
+	// Roll forward to hash B while pA1 and pA2 are still retained -> backoff resets, seenTerminal preserved.
+	b.observeTerminalPods(key, []corev1.Pod{pA1, pA2})
+	require.Zero(t, b.evaluate(key, makeTestPlan("hash-B", 1, 0, 1)))
+
+	// Roll back to hash A while pA1 and pA2 are still retained -> creates immediately without arming backoff.
+	b.observeTerminalPods(key, []corev1.Pod{pA1, pA2})
+	require.Zero(t, b.evaluate(key, makeTestPlan("hash-A", 1, 0, 1, pA1, pA2)))
+
+	// First new failure on the rolled-back spec replaces immediately (0 delay).
+	pA3 := failedTestPod("pA3")
+	b.observeTerminalPods(key, []corev1.Pod{pA1, pA2, pA3})
+	require.Zero(t, b.evaluate(key, makeTestPlan("hash-A", 1, 0, 1, pA1, pA2, pA3)))
+
+	// Second consecutive failure starts the 5s delay.
+	pA4 := failedTestPod("pA4")
+	b.observeTerminalPods(key, []corev1.Pod{pA2, pA3, pA4})
+	require.Equal(t, 5*time.Second, b.evaluate(key, makeTestPlan("hash-A", 1, 0, 1, pA2, pA3, pA4)))
+	// Pruned pod pA1 was also evicted from seenTerminal.
+	require.NotContains(t, b.entries[key].seenTerminal, podIdentity(pA1))
 }

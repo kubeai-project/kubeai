@@ -13,9 +13,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/exp/rand"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -490,6 +493,79 @@ func Test_podPlan_execute_PruneFailureDoesNotBlockCreate(t *testing.T) {
 	pruned, pruneErr := plan.prune(context.Background(), cl)
 	require.Error(t, pruneErr)
 	require.False(t, pruned)
+}
+
+func Test_podPlan_prune_SetsUIDPrecondition(t *testing.T) {
+	scheme := runtime.NewScheme()
+	require.NoError(t, clientgoscheme.AddToScheme(scheme))
+	require.NoError(t, v1.AddToScheme(scheme))
+
+	model := &v1.Model{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-mdl",
+			Namespace: "default",
+		},
+	}
+
+	// Same name as the stale terminal pod, but a different UID (recreated active pod).
+	replacementSameName := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "reused-pod-name",
+			Namespace: "default",
+			UID:       types.UID("uid-new-active"),
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+
+	var gotPreconditionUID types.UID
+	cl := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(model, replacementSameName).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				delOpts := &client.DeleteOptions{}
+				for _, opt := range opts {
+					opt.ApplyToDelete(delOpts)
+				}
+				if delOpts.Preconditions != nil && delOpts.Preconditions.UID != nil {
+					gotPreconditionUID = *delOpts.Preconditions.UID
+					var current corev1.Pod
+					if err := c.Get(ctx, client.ObjectKeyFromObject(obj), &current); err != nil {
+						return err
+					}
+					if current.UID != gotPreconditionUID {
+						return apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, obj.GetName(), errors.New("UID precondition failed"))
+					}
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	staleTerminalPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "reused-pod-name",
+			Namespace: "default",
+			UID:       types.UID("uid-old-terminal"),
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+
+	plan := &podPlan{
+		model:   model,
+		toPrune: []*corev1.Pod{staleTerminalPod},
+	}
+
+	pruned, err := plan.prune(context.Background(), cl)
+	require.Error(t, err)
+	require.True(t, apierrors.IsConflict(err))
+	require.False(t, pruned)
+	require.Equal(t, types.UID("uid-old-terminal"), gotPreconditionUID)
+
+	// The newer same-name active pod must still exist untouched.
+	var stillPresent corev1.Pod
+	require.NoError(t, cl.Get(context.Background(), client.ObjectKeyFromObject(replacementSameName), &stillPresent))
+	require.Equal(t, types.UID("uid-new-active"), stillPresent.UID)
 }
 
 func Test_sortPodsByDeletionOrder(t *testing.T) {

@@ -43,11 +43,11 @@ func (s *modelFailureState) resetBackoff() {
 	s.backoffUntil = time.Time{}
 }
 
-func newPodFailureBackoff(initial, max time.Duration, clk clock.Clock) *podFailureBackoff {
+func newPodFailureBackoff(clk clock.Clock) *podFailureBackoff {
 	return &podFailureBackoff{
 		clock:   clk,
-		initial: initial,
-		max:     max,
+		initial: defaultPodFailureInitialBackoff,
+		max:     defaultPodFailureMaxBackoff,
 		entries: map[string]*modelFailureState{},
 	}
 }
@@ -101,6 +101,11 @@ func (b *podFailureBackoff) observeTerminalPods(modelKey string, pods []corev1.P
 		snapshot[id] = t
 	}
 	state.observedTerminalAt = nextObserved
+	for id := range state.seenTerminal {
+		if _, exists := nextObserved[id]; !exists {
+			delete(state.seenTerminal, id)
+		}
+	}
 	return snapshot
 }
 
@@ -121,7 +126,6 @@ func (b *podFailureBackoff) evaluate(modelKey string, plan *podPlan) time.Durati
 				delete(b.entries, modelKey)
 			} else {
 				state.podHash = plan.expectedHash
-				clear(state.seenTerminal)
 				state.resetBackoff()
 				state.lastFailure = time.Time{}
 			}
@@ -138,22 +142,21 @@ func (b *podFailureBackoff) evaluate(modelKey string, plan *podPlan) time.Durati
 		}
 		b.entries[modelKey] = state
 	} else if state.podHash != plan.expectedHash {
+		// Reset backoff on spec changes while preserving seenTerminal so retained
+		// terminal pods from an earlier hash do not re-arm backoff on rollback.
 		state.podHash = plan.expectedHash
-		clear(state.seenTerminal)
 		state.resetBackoff()
 		state.lastFailure = time.Time{}
 	}
 
-	currentIDs := make(map[string]struct{}, len(plan.matchingTerminalPods))
 	var newFailures int
 	for _, p := range plan.matchingTerminalPods {
 		id := podIdentity(p)
-		currentIDs[id] = struct{}{}
 		if _, seen := state.seenTerminal[id]; !seen {
+			state.seenTerminal[id] = struct{}{}
 			newFailures++
 		}
 	}
-	state.seenTerminal = currentIDs
 
 	// Expire backoff state after a quiet period of 2 * max with no failures.
 	if state.backoffActive && !state.lastFailure.IsZero() && now.Sub(state.lastFailure) >= 2*b.max {
@@ -179,8 +182,9 @@ func (b *podFailureBackoff) evaluate(modelKey string, plan *podPlan) time.Durati
 		state.lastFailure = now
 	}
 
-	// Reset backoff once all desired replicas are up-to-date and Ready.
-	if len(plan.toCreate) == 0 && newFailures == 0 && plan.desiredReplicas > 0 && plan.readyMatching >= plan.desiredReplicas {
+	// Reset backoff once all desired replicas are up-to-date and Ready (even if
+	// this snapshot also recorded a new terminal pod, e.g., after scaling down).
+	if len(plan.toCreate) == 0 && plan.desiredReplicas > 0 && plan.readyMatching >= plan.desiredReplicas {
 		state.resetBackoff()
 		return 0
 	}

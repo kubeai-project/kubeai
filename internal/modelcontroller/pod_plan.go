@@ -73,17 +73,7 @@ func (r *ModelReconciler) calculatePodPlan(allPods *corev1.PodList, model *kubea
 
 	// Exclude terminating and terminal (Failed/Succeeded) pods from active replica
 	// calculations (matching ReplicaSet's IsPodActive semantics).
-	var activePods, terminalPods []corev1.Pod
-	for _, p := range allPods.Items {
-		if p.DeletionTimestamp != nil {
-			continue
-		}
-		if k8sutils.PodIsTerminal(&p) {
-			terminalPods = append(terminalPods, p)
-			continue
-		}
-		activePods = append(activePods, p)
-	}
+	activePods, terminalPods := partitionPods(allPods.Items)
 
 	sortPodsByDeletionOrder(activePods, expectedHash)
 
@@ -109,7 +99,6 @@ func (r *ModelReconciler) calculatePodPlan(allPods *corev1.PodList, model *kubea
 		details              []string
 		toCreate             []*corev1.Pod
 		toDelete             []*corev1.Pod
-		toPrune              []*corev1.Pod
 		scaleDownDeleted     = make(map[string]struct{})
 		pairedRolloutDeletes = make(map[string]struct{})
 	)
@@ -183,42 +172,8 @@ func (r *ModelReconciler) calculatePodPlan(allPods *corev1.PodList, model *kubea
 		}
 	}
 
-	// Retain up to maxRetainedTerminalPods most recently terminated pods for
-	// post-mortem inspection and prune older excess terminal pods separately
-	// after creating replacements.
-	if len(terminalPods) > maxRetainedTerminalPods {
-		sort.SliceStable(terminalPods, func(i, j int) bool {
-			ti := podTerminationTime(&terminalPods[i])
-			tj := podTerminationTime(&terminalPods[j])
-			ei := effectiveTerminationTime(ti, observedTerminalAt[podIdentity(terminalPods[i])])
-			ej := effectiveTerminationTime(tj, observedTerminalAt[podIdentity(terminalPods[j])])
-			if !ei.Equal(ej) {
-				return ei.Before(ej)
-			}
-			if !ti.Equal(tj) {
-				return ti.Before(tj)
-			}
-			ci := terminalPods[i].CreationTimestamp.Time
-			cj := terminalPods[j].CreationTimestamp.Time
-			if !ci.Equal(cj) {
-				return ci.Before(cj)
-			}
-			return terminalPods[i].Name < terminalPods[j].Name
-		})
-		excess := len(terminalPods) - maxRetainedTerminalPods
-		for i := 0; i < excess; i++ {
-			pod := terminalPods[i]
-			details = append(details, fmt.Sprintf("Pruning excess terminal Pod %q", pod.Name))
-			toPrune = append(toPrune, &pod)
-		}
-	}
-
-	var matchingTerminalPods []corev1.Pod
-	for _, p := range terminalPods {
-		if k8sutils.GetLabel(&p, kubeaiv1.PodHashLabel) == expectedHash {
-			matchingTerminalPods = append(matchingTerminalPods, p)
-		}
-	}
+	toPrune, matchingTerminalPods, pruneDetails := planTerminalPods(terminalPods, expectedHash, observedTerminalAt)
+	details = append(details, pruneDetails...)
 
 	toRemain := make([]*corev1.Pod, 0, len(remainder))
 	for _, pod := range remainder {
@@ -325,7 +280,7 @@ func (pp *podPlan) execute(ctx context.Context, client client.Client, scheme *ru
 // prune deletes excess terminal pods beyond maxRetainedTerminalPods. It is
 // called after execute and adapter reconciliation so a pruning error never
 // blocks recovery, while returning any errors so the controller retries.
-func (pp *podPlan) prune(ctx context.Context, client client.Client) (bool, error) {
+func (pp *podPlan) prune(ctx context.Context, k8sClient client.Client) (bool, error) {
 	log := log.FromContext(ctx)
 
 	var (
@@ -334,12 +289,17 @@ func (pp *podPlan) prune(ctx context.Context, client client.Client) (bool, error
 	)
 	for _, pod := range pp.toPrune {
 		log.Info("Pruning excess terminal Pod", "modelName", pp.model.Name, "podName", pod.Name)
-		if err := client.Delete(ctx, &corev1.Pod{
+		var deleteOpts []client.DeleteOption
+		if pod.UID != "" {
+			uid := pod.UID
+			deleteOpts = append(deleteOpts, client.Preconditions{UID: &uid})
+		}
+		if err := k8sClient.Delete(ctx, &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace: pod.Namespace,
 				Name:      pod.Name,
 			},
-		}); err != nil {
+		}, deleteOpts...); err != nil {
 			if apierrors.IsNotFound(err) {
 				log.Info("Terminal pod already deleted", "podName", pod.Name)
 			} else {
@@ -351,6 +311,63 @@ func (pp *podPlan) prune(ctx context.Context, client client.Client) (bool, error
 	}
 
 	return pruned, pruneErr
+}
+
+// partitionPods splits non-terminating pods into active and terminal slices.
+func partitionPods(pods []corev1.Pod) (activePods, terminalPods []corev1.Pod) {
+	for _, p := range pods {
+		if p.DeletionTimestamp != nil {
+			continue
+		}
+		if k8sutils.PodIsTerminal(&p) {
+			terminalPods = append(terminalPods, p)
+			continue
+		}
+		activePods = append(activePods, p)
+	}
+	return activePods, terminalPods
+}
+
+// planTerminalPods selects excess terminal pods beyond maxRetainedTerminalPods
+// for pruning (oldest effective termination time first) and returns all
+// terminal pods matching expectedHash.
+func planTerminalPods(terminalPods []corev1.Pod, expectedHash string, observedTerminalAt map[string]time.Time) (toPrune []*corev1.Pod, matching []corev1.Pod, details []string) {
+	if len(terminalPods) > maxRetainedTerminalPods {
+		sort.SliceStable(terminalPods, func(i, j int) bool {
+			ti := podTerminationTime(&terminalPods[i])
+			tj := podTerminationTime(&terminalPods[j])
+			ei := effectiveTerminationTime(ti, observedTerminalAt[podIdentity(terminalPods[i])])
+			ej := effectiveTerminationTime(tj, observedTerminalAt[podIdentity(terminalPods[j])])
+			if !ei.Equal(ej) {
+				return ei.Before(ej)
+			}
+			if !ti.Equal(tj) {
+				return ti.Before(tj)
+			}
+			ci := terminalPods[i].CreationTimestamp.Time
+			cj := terminalPods[j].CreationTimestamp.Time
+			if !ci.Equal(cj) {
+				return ci.Before(cj)
+			}
+			return terminalPods[i].Name < terminalPods[j].Name
+		})
+		excess := len(terminalPods) - maxRetainedTerminalPods
+		toPrune = make([]*corev1.Pod, 0, excess)
+		details = make([]string, 0, excess)
+		for i := 0; i < excess; i++ {
+			pod := terminalPods[i]
+			details = append(details, fmt.Sprintf("Pruning excess terminal Pod %q", pod.Name))
+			toPrune = append(toPrune, &pod)
+		}
+	}
+
+	for _, p := range terminalPods {
+		if k8sutils.GetLabel(&p, kubeaiv1.PodHashLabel) == expectedHash {
+			matching = append(matching, p)
+		}
+	}
+
+	return toPrune, matching, details
 }
 
 func effectiveTerminationTime(podTime, observedAt time.Time) time.Time {

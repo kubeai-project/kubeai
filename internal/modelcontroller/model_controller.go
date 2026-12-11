@@ -81,7 +81,7 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 	model := &kubeaiv1.Model{}
 	if err := r.Get(ctx, req.NamespacedName, model); err != nil {
 		if apierrors.IsNotFound(err) {
-			r.getPodFailureBackoff().forget(req.NamespacedName.String())
+			r.getPodFailureBackoff().forget(req.String())
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
@@ -122,7 +122,7 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 	}
 
 	if model.DeletionTimestamp != nil {
-		r.getPodFailureBackoff().forget(req.NamespacedName.String())
+		r.getPodFailureBackoff().forget(req.String())
 		// Get rid of all Pods for the Model.
 		// This should help avoid any issues with cache cleanup.
 		if err := r.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(model.Namespace), client.MatchingLabels{
@@ -198,7 +198,7 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 		}
 	}()
 
-	modelKey := req.NamespacedName.String()
+	modelKey := req.String()
 	observedTerminalAt := r.getPodFailureBackoff().observeTerminalPods(modelKey, allPods.Items)
 
 	plan, err := r.calculatePodPlan(allPods, model, modelConfig, observedTerminalAt)
@@ -255,7 +255,7 @@ func (r *ModelReconciler) Reconcile(ctx context.Context, req ctrl.Request) (res 
 
 func (r *ModelReconciler) getPodFailureBackoff() *podFailureBackoff {
 	if r.podFailureBackoff == nil {
-		r.podFailureBackoff = newPodFailureBackoff(defaultPodFailureInitialBackoff, defaultPodFailureMaxBackoff, clock.RealClock{})
+		r.podFailureBackoff = newPodFailureBackoff(clock.RealClock{})
 	}
 	return r.podFailureBackoff
 }

@@ -270,7 +270,7 @@ func TestReconcile_FailedPodRecoveryBackoffAndRetention(t *testing.T) {
 				Images: map[string]string{"default": "vllm/vllm-openai:test"},
 			},
 		},
-		podFailureBackoff: newPodFailureBackoff(5*time.Second, 5*time.Minute, clk),
+		podFailureBackoff: newPodFailureBackoff(clk),
 	}
 
 	modelCfg, err := r.getModelConfig(model)
@@ -438,7 +438,7 @@ func TestReconcile_BackoffDefersZeroSurgeRolloutDeletionOnScaleDown(t *testing.T
 				Images: map[string]string{"default": "vllm/vllm-openai:test"},
 			},
 		},
-		podFailureBackoff: newPodFailureBackoff(5*time.Second, 5*time.Minute, clk),
+		podFailureBackoff: newPodFailureBackoff(clk),
 	}
 
 	modelCfg, err := r.getModelConfig(model)
@@ -570,7 +570,7 @@ func TestReconcile_RetainsNewlyFailedPodWithStaleTimestamps(t *testing.T) {
 				Images: map[string]string{"default": "vllm/vllm-openai:test"},
 			},
 		},
-		podFailureBackoff: newPodFailureBackoff(5*time.Second, 5*time.Minute, clk),
+		podFailureBackoff: newPodFailureBackoff(clk),
 	}
 
 	modelCfg, err := r.getModelConfig(model)
@@ -654,7 +654,7 @@ func TestReconcile_RetainsNewlyFailedPodWithStaleTimestamps(t *testing.T) {
 	require.NoError(t, cl.List(ctx, &pods, client.InNamespace(model.Namespace), client.MatchingLabels{v1.PodModelLabel: model.Name}))
 	require.Len(t, pods.Items, 4)
 
-	var names []string
+	names := make([]string, 0, len(pods.Items))
 	for _, p := range pods.Items {
 		names = append(names, p.Name)
 	}
@@ -701,7 +701,7 @@ func TestReconcile_TransientPruneErrorRetriesAndEnforcesCap(t *testing.T) {
 				Images: map[string]string{"default": "vllm/vllm-openai:test"},
 			},
 		},
-		podFailureBackoff: newPodFailureBackoff(5*time.Second, 5*time.Minute, clk),
+		podFailureBackoff: newPodFailureBackoff(clk),
 	}
 
 	modelCfg, err := r.getModelConfig(model)
@@ -828,7 +828,7 @@ func TestReconcile_PodQuotaExceededPrunesThenRecoversOnRetry(t *testing.T) {
 				Images: map[string]string{"default": "vllm/vllm-openai:test"},
 			},
 		},
-		podFailureBackoff: newPodFailureBackoff(5*time.Second, 5*time.Minute, clk),
+		podFailureBackoff: newPodFailureBackoff(clk),
 	}
 
 	modelCfg, err := r.getModelConfig(model)
