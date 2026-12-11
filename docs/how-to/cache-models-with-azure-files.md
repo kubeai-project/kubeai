@@ -3,13 +3,15 @@
 KubeAI can manage model caches. Azure Files SSD (NFS 4.1) is supported as a pluggable backend store using the built-in AKS Azure Files CSI driver (`file.csi.azure.com`).
 
 <br>
-<img src="/diagrams/caching-shared-filesystem.excalidraw.png" width="90%"></img>
+<img src="/diagrams/caching-shared-filesystem.excalidraw.png" alt="Shared filesystem model caching architecture for KubeAI with Azure Files" width="90%"></img>
 
 Follow the [AKS install guide](../installation/aks.md).
 
 ## 1. Create an Azure Files SSD (NFS 4.1) StorageClass
 
 AKS includes the `file.csi.azure.com` CSI driver by default—no manual VNet mount targets or firewall rules are required.
+
+> **Version requirement:** Azure Files SSD Provisioned v2 (`PremiumV2_LRS` / `PremiumV2_ZRS`) requires Azure Files CSI driver `v1.35.0` or later (included in **AKS 1.35+**). On earlier AKS versions (1.33 / 1.34), use legacy Provisioned v1 (`skuName: Premium_LRS`) and omit `provisionedBandwidth` / `provisionedIops`.
 
 For AI model caching, **Azure Files SSD Provisioned v2 (`PremiumV2_LRS` / `PremiumV2_ZRS`)** is recommended because it lets you provision read throughput independently of storage capacity (up to 10,340 MiB/s per share):
 
@@ -42,7 +44,7 @@ EOF
 
 You can skip this step if you've already installed KubeAI using the [AKS Helm values file: values-aks.yaml](https://github.com/kubeai-project/kubeai/blob/main/charts/kubeai/values-aks.yaml).
 
-> **Important:** Always set `storageSize` explicitly for Azure Files Premium SSD. KubeAI defaults `storageSize` to `10Gi`, which is below the `100Gi` minimum for Azure Files Premium SSD and below the capacity required for high-throughput Provisioned v2 shares.
+> **Important:** Always set `storageSize` explicitly for Azure Files Premium SSD. KubeAI defaults `storageSize` to `10Gi`, which is below both the **`32Gi` minimum for Provisioned v2 (`PremiumV2_LRS`)** and the **`100Gi` minimum for Provisioned v1 (`Premium_LRS`)**, as well as below the capacity required for high-throughput Provisioned v2 shares.
 
 ```bash
 helm upgrade --install kubeai kubeai/kubeai \
@@ -85,15 +87,28 @@ Wait for KubeAI to dynamically provision the Azure Files PVC and finish populati
 kubectl wait --timeout 15m --for=jsonpath='{.status.cache.loaded}'=true model/qwen25-32b-azurefiles
 ```
 
-This model will now be loaded directly from Azure Files SSD (NFS 4.1) on every scale-from-zero and scale-out event—with vLLM automatically detecting `NFS4` to prefetch safetensors into the OS page cache.
+This model will now be loaded directly from Azure Files SSD (NFS 4.1) on every scale-from-zero and scale-out event without re-downloading weights from Hugging Face. (If you override the vLLM image to a newer release that supports automatic NFS4 safetensors prefetching, vLLM will additionally prefetch checkpoint shards into the OS page cache.)
 
 ## Troubleshooting
 
 ### PVC Pending with `400 InvalidHeaderValue`
 
 If `kubectl describe pvc shared-model-cache-azurefiles-ssd-v2` reports `RESPONSE 400: InvalidHeaderValue`, verify that:
-1. `storageSize` is set in `cacheProfiles` (at least `100Gi` for Premium SSD, or `4Ti` for `2048 MiB/s` / `10Ti` for `5120 MiB/s` on Provisioned v2).
+1. `storageSize` is set in `cacheProfiles` (at least `32Gi` for Provisioned v2 or `100Gi` for Provisioned v1; use `4Ti` for `2048 MiB/s` or `10Ti` for `5120 MiB/s` on Provisioned v2).
 2. `provisionedBandwidth` does not exceed 5× the recommended throughput for `storageSize`.
+
+If an undersized `Pending` PVC was already created before you updated `storageSize`, updating `cacheProfiles` will not resize the existing claim—KubeAI only creates the PVC from the current `cacheProfiles` values when it does not exist. To recover a **Pending** claim:
+
+```bash
+# 1. Remove the cache loader Job and any Pending Pods mounting the claim
+kubectl delete job -l app.kubernetes.io/managed-by!=Helm --field-selector status.successful!=1
+
+# 2. Confirm the PVC is still Pending, then delete it so KubeAI recreates it with the new storageSize
+kubectl get pvc shared-model-cache-azurefiles-ssd-v2
+kubectl delete pvc shared-model-cache-azurefiles-ssd-v2
+```
+
+> **Warning:** Only delete a PVC while its status is `Pending`. Deleting a `Bound` cache PVC permanently removes cached model weights for every `Model` using that `cacheProfile`.
 
 ### PersistentVolumes & Model Loading Job
 

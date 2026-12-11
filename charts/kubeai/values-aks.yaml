@@ -11,12 +11,17 @@ resourceProfiles:
       node.kubernetes.io/instance-type: "Standard_NC8as_T4_v3"
   nvidia-gpu-a10:
     imageName: "nvidia-gpu"
+    limits:
+      nvidia.com/gpu: "1"
+    requests:
+      nvidia.com/gpu: "1"
     nodeSelector:
       node.kubernetes.io/instance-type: "Standard_NV36ads_A10_v5"
   nvidia-gpu-a100-80gb:
     imageName: "nvidia-gpu"
+    # Matches the default GPU_VM_SIZE in docs/installation/aks.md (use Standard_NC24ads_A100_v4 for 1-GPU A100 nodes)
     nodeSelector:
-      node.kubernetes.io/instance-type: "Standard_NC24ads_A100_v4"
+      node.kubernetes.io/instance-type: "Standard_NC48ads_A100_v4"
   nvidia-gpu-h100:
     imageName: "nvidia-gpu"
     nodeSelector:
@@ -26,9 +31,10 @@ cacheProfiles:
   azurefiles-ssd-v2:
     sharedFilesystem:
       storageClassName: "azurefiles-ai-nfs-v2"
-      # Azure Files Premium SSD requires >= 100Gi; 10Ti supports up to 5,625 MiB/s on Provisioned v2
+      # Provisioned v2 minimum is 32Gi; 10Ti supports up to 5,625 MiB/s (5x recommended throughput cap)
       storageSize: "10Ti"
   azurefiles-ssd-v1:
     sharedFilesystem:
       storageClassName: "azurefiles-ai-nfs"
+      # Provisioned v1 minimum is 100Gi; 10Ti provides 1,125 MiB/s throughput and 13,240 IOPS
       storageSize: "10Ti"
