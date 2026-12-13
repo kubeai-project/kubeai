@@ -106,7 +106,7 @@ func TestAwaitBestHostBehavior(t *testing.T) {
 						Replication:        1,
 					},
 				}
-				manager.getOrCreateEndpointGroup(myModel, lb).reconcileEndpoints(spec.endpoints)
+				manager.getOrCreateEndpointGroup("", myModel, lb).reconcileEndpoints(spec.endpoints)
 
 				ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 				defer cancel()
@@ -375,12 +375,12 @@ func TestLoadBalancingStrategies(t *testing.T) {
 			}
 
 			for model, endpoints := range c.modelEndpoints {
-				manager.getOrCreateEndpointGroup(model, c.loadBalancing).reconcileEndpoints(endpoints)
+				manager.getOrCreateEndpointGroup("", model, c.loadBalancing).reconcileEndpoints(endpoints)
 			}
 
 			for modelName, inFlight := range c.initialInFlight {
 				for endpointName, count := range inFlight {
-					g, _ := manager.getEndpointGroup(modelName)
+					g, _ := manager.getEndpointGroup("", modelName)
 					ep := g.endpoints[endpointName]
 					g.addInFlight(ep.inFlight, count)
 				}
@@ -461,7 +461,7 @@ func TestAwaitBestHostParallelAccounting(t *testing.T) {
 						PrefixCharLength:   1000,
 					},
 				}
-				manager.getOrCreateEndpointGroup(myModel, lb).reconcileEndpoints(map[string]endpoint{
+				manager.getOrCreateEndpointGroup("", myModel, lb).reconcileEndpoints(map[string]endpoint{
 					myPod0: {address: pod0Addr},
 					myPod1: {address: pod1Addr},
 				})
@@ -499,7 +499,7 @@ func TestAwaitBestHostParallelAccounting(t *testing.T) {
 				}
 
 				awaitGroup.Wait()
-				g := manager.groups[myModel]
+				g, _ := manager.getEndpointGroup("", myModel)
 				require.EqualValues(t, n, g.totalInFlight.Load())
 				ep0Val := g.endpoints[myPod0].inFlight.Load()
 				ep1Val := g.endpoints[myPod1].inFlight.Load()
