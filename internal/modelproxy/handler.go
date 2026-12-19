@@ -17,7 +17,7 @@ import (
 
 type ModelClient interface {
 	LookupModel(ctx context.Context, model, adapter string, selectors []string) (*v1.Model, error)
-	ScaleAtLeastOneReplica(ctx context.Context, model string) error
+	ScaleAtLeastOneReplica(ctx context.Context, namespace, model string) error
 }
 
 type LoadBalancer interface {
@@ -94,7 +94,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer metrics.InferenceRequestsActive.Add(pr.http.Context(), -1, metricAttrs)
 
 	// Ensure the backend is scaled to at least one Pod.
-	if err := h.modelClient.ScaleAtLeastOneReplica(r.Context(), pr.Model); err != nil {
+	if err := h.modelClient.ScaleAtLeastOneReplica(r.Context(), pr.ModelNamespace, pr.Model); err != nil {
 		pr.sendErrorResponse(w, http.StatusInternalServerError, "unable to scale model: %v", err)
 		return
 	}

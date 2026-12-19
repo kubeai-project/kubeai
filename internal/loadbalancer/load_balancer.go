@@ -34,7 +34,7 @@ type LoadBalancer struct {
 	client.Client
 
 	endpointsMtx sync.Mutex
-	// map[<model-name>]endpointGroup
+	// map[<model-namespace>/<model-name>]endpointGroup
 	groups map[string]*group
 
 	selfIPsMtx sync.RWMutex
@@ -137,7 +137,7 @@ func (r *LoadBalancer) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Re
 		}
 		return ctrl.Result{}, fmt.Errorf("getting model %s: %w", modelName, err)
 	}
-	r.getOrCreateEndpointGroup(modelName, model.Spec.LoadBalancing).reconcileEndpoints(observedEndpoints)
+	r.getOrCreateEndpointGroup(pod.Namespace, modelName, model.Spec.LoadBalancing).reconcileEndpoints(observedEndpoints)
 
 	return ctrl.Result{}, nil
 }
@@ -161,24 +161,32 @@ func getPodAnnotation(pod corev1.Pod, key string) string {
 	return ""
 }
 
+// groupKey identifies the endpoint group of a Model. Models are namespaced,
+// so Models with the same name in different watched namespaces must not share
+// a group.
+func groupKey(namespace, modelName string) string {
+	return namespace + "/" + modelName
+}
+
 // getOrCreateEndpointGroup returns the endpoint group for the given model.
 // If the group does not exist, it is created.
 // This assumes that the existance of the model is already checked.
-func (r *LoadBalancer) getOrCreateEndpointGroup(modelName string, lb v1.LoadBalancing) *group {
+func (r *LoadBalancer) getOrCreateEndpointGroup(namespace, modelName string, lb v1.LoadBalancing) *group {
+	key := groupKey(namespace, modelName)
 	r.endpointsMtx.Lock()
-	g, ok := r.groups[modelName]
+	g, ok := r.groups[key]
 	if !ok {
 		g = newEndpointGroup(lb)
-		r.groups[modelName] = g
+		r.groups[key] = g
 	}
 	r.endpointsMtx.Unlock()
 	return g
 }
 
-func (r *LoadBalancer) getEndpointGroup(modelName string) (*group, bool) {
+func (r *LoadBalancer) getEndpointGroup(namespace, modelName string) (*group, bool) {
 	r.endpointsMtx.Lock()
 	defer r.endpointsMtx.Unlock()
-	g, ok := r.groups[modelName]
+	g, ok := r.groups[groupKey(namespace, modelName)]
 	return g, ok
 }
 
@@ -192,12 +200,12 @@ func (r *LoadBalancer) GetSelfIPs() []string {
 // becomes available or the context times out. It returns a function that should be called when the
 // request is complete to decrement the in-flight count.
 func (r *LoadBalancer) AwaitBestAddress(ctx context.Context, req *apiutils.Request) (string, func(), error) {
-	return r.getOrCreateEndpointGroup(req.Model, req.LoadBalancing).getBestAddr(ctx, req, false)
+	return r.getOrCreateEndpointGroup(req.ModelNamespace, req.Model, req.LoadBalancing).getBestAddr(ctx, req, false)
 }
 
-// GetAllHosts retrieves the list of all hosts for a given model.
-func (r *LoadBalancer) GetAllAddresses(model string) []string {
-	grp, ok := r.getEndpointGroup(model)
+// GetAllAddresses retrieves the list of all hosts for a given model.
+func (r *LoadBalancer) GetAllAddresses(namespace, model string) []string {
+	grp, ok := r.getEndpointGroup(namespace, model)
 	if !ok {
 		return nil
 	}
