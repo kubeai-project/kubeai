@@ -72,7 +72,7 @@ func NewMessenger(
 
 type ModelClient interface {
 	LookupModel(ctx context.Context, model, adapter string, selectors []string) (*v1.Model, error)
-	ScaleAtLeastOneReplica(ctx context.Context, model string) error
+	ScaleAtLeastOneReplica(ctx context.Context, namespace, model string) error
 }
 
 type LoadBalancer interface {
@@ -213,7 +213,7 @@ func (m *Messenger) handleRequest(ctx context.Context, msg *pubsub.Message) {
 	defer metrics.InferenceRequestsActive.Add(ctx, -1, metricAttrs)
 
 	// Ensure the backend is scaled to at least one Pod.
-	m.modelClient.ScaleAtLeastOneReplica(ctx, mr.Model)
+	m.modelClient.ScaleAtLeastOneReplica(ctx, mr.ModelNamespace, mr.Model)
 
 	log.Printf("Awaiting host for message %s", msg.LoggableID)
 
