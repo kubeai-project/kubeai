@@ -100,20 +100,50 @@ If `kubectl describe pvc shared-model-cache-azurefiles-ssd-v2` reports `RESPONSE
 2. `provisionedBandwidth` does not exceed 5× the recommended throughput for `storageSize`.
 3. `provisionedIops` does not exceed 5× the recommended IOPS for `storageSize`. For example, `32Gi` allows at most `15,160` IOPS, so reducing bandwidth alone won't make `20000` IOPS valid. Lower the IOPS or omit the override in a new StorageClass and point the cache profile to it.
 
-If an undersized `Pending` PVC was already created before you updated `storageSize`, updating `cacheProfiles` will not resize the existing claim—KubeAI only creates the PVC from the current `cacheProfiles` values when it does not exist. To recover a **Pending** claim:
+Updating `cacheProfiles` does not change an existing PVC. After correcting `storageSize` or `storageClassName`, recreate the **Pending** claim as follows, even if only the StorageClass changed. KubeAI reads the updated profile when it creates the replacement.
 
 ```bash
 # In the affected Model's namespace, identify the loader and check its PVC.
 kubectl get jobs -o custom-columns='JOB:.metadata.name,OWNER:.metadata.ownerReferences[*].name,CLAIMS:.spec.template.spec.volumes[*].persistentVolumeClaim.claimName'
 kubectl describe pvc shared-model-cache-azurefiles-ssd-v2
+kubectl get deployment kubeai -o custom-columns='REPLICAS:.spec.replicas,SELECTOR:.spec.selector.matchLabels'
 ```
 
-Stop if the claim is bound, other workloads use it, or you cannot identify the affected Model's loader. Replace `LOADER_JOB_NAME` with the verified Job name. Remove only that Job and recheck the claim before deleting it.
+Stop if the PVC isn't `Pending`, other workloads use it, or you can't verify the loader's Model owner and claim. Replace `LOADER_JOB_NAME` with that Job's name.
+
+**Schedule a maintenance window.** Scaling KubeAI to zero interrupts API traffic and reconciliation for all Models it manages. This prevents the controller from recreating the loader while you replace the claim. Pause any automation that might scale KubeAI back up. The commands assume the `kubeai` Helm release above and the same namespace throughout. Verify the Deployment name and selector, and record the original replica count before proceeding.
 
 ```bash
-kubectl delete job LOADER_JOB_NAME --cascade=foreground &&
-  [ "$(kubectl get pvc shared-model-cache-azurefiles-ssd-v2 -o jsonpath='{.status.phase}')" = Pending ] &&
-  kubectl delete pvc shared-model-cache-azurefiles-ssd-v2
+kubectl scale deployment/kubeai --replicas=0
+kubectl get pods -l app.kubernetes.io/name=kubeai,app.kubernetes.io/instance=kubeai
+```
+
+Repeat the Pod query until it succeeds with no Pods, including terminating ones. Only then run the following block. Foreground deletion waits for the loader's Pods to disappear before the second phase check.
+
+```bash
+(
+  set -e
+  pvc=shared-model-cache-azurefiles-ssd-v2
+  pending() {
+    phase=$(kubectl get pvc "$pvc" -o jsonpath='{.status.phase}')
+    if [ "$phase" != Pending ]; then
+      echo "Stopping: $pvc is not Pending (phase: $phase)." >&2
+      exit 1
+    fi
+  }
+  pending
+  kubectl delete job LOADER_JOB_NAME --cascade=foreground --wait=true --timeout=120s
+  pending
+  kubectl delete pvc "$pvc" --wait=true --timeout=120s
+)
+```
+
+Wait for deletion to complete before resuming reconciliation. If a command fails, stop and inspect the Job, Pods and PVC. Don't force deletion or remove finalizers. If you abort recovery, restore service once no deletion is in progress. Replace `ORIGINAL_COUNT` with the recorded count, then resume any paused automation after the rollout.
+
+```bash
+kubectl scale deployment/kubeai --replicas=ORIGINAL_COUNT
+kubectl rollout status deployment/kubeai
+kubectl get pvc shared-model-cache-azurefiles-ssd-v2
 ```
 
 > **Warning:** Do not delete a `Bound` cache PVC. With `reclaimPolicy: Retain`, the PV and Azure share keep the weights and continue to incur charges. A replacement claim can bind to a new, empty share. Manually recover the retained volume or remove it and its share only after confirming the data is no longer needed.
