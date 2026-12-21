@@ -2,8 +2,7 @@
 
 KubeAI can manage model caches. Azure Files SSD (NFS 4.1) is supported as a pluggable backend store using the built-in AKS Azure Files CSI driver (`file.csi.azure.com`).
 
-<br>
-<img src="/diagrams/caching-shared-filesystem.excalidraw.png" alt="Shared filesystem model caching architecture for KubeAI with Azure Files" width="90%"></img>
+![Shared filesystem model caching architecture for KubeAI with Azure Files](../diagrams/caching-shared-filesystem.excalidraw.png)
 
 Follow the [AKS install guide](../installation/aks.md).
 
