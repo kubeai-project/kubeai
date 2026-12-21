@@ -31,7 +31,7 @@ cacheProfiles:
   azurefiles-ssd-v2:
     sharedFilesystem:
       storageClassName: "azurefiles-ai-nfs-v2"
-      # Provisioned v2 minimum is 32Gi; 10Ti supports up to 5,625 MiB/s (5x recommended throughput cap)
+      # Provisioned v2 minimum is 32Gi; 10Ti supports up to 5,620 MiB/s (5x recommended throughput cap)
       storageSize: "10Ti"
   azurefiles-ssd-v1:
     sharedFilesystem:
