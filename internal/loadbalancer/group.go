@@ -51,44 +51,46 @@ type endpoint struct {
 // getBestAddr returns the best "IP:Port". It blocks until there are available endpoints
 // in the endpoint group.
 func (g *group) getBestAddr(ctx context.Context, req *apiutils.Request, awaitChangeEndpoints bool) (string, func(), error) {
-	g.mtx.RLock()
-	// await endpoints exists
-	for awaitChangeEndpoints || len(g.endpoints) == 0 {
+	for {
+		g.mtx.RLock()
+		// Capture the broadcast channel in the same critical section as the
+		// selection attempt. reconcileEndpoints only broadcasts after it has
+		// released g.mtx, so any change that this selection does not see is
+		// guaranteed to close the captured channel.
+		changed := g.awaitEndpoints()
+		if !awaitChangeEndpoints && len(g.endpoints) > 0 {
+			var ep endpoint
+			var found bool
+			switch req.LoadBalancing.Strategy {
+			case v1.PrefixHashStrategy:
+				ep, found = g.chwblGetAddr(req.Adapter+req.Prefix, float64(req.LoadBalancing.PrefixHash.MeanLoadPercentage)/100, req.Adapter)
+			case v1.LeastLoadStrategy:
+				ep, found = g.getAddrLeastLoad(req.Adapter)
+			default:
+				g.mtx.RUnlock()
+				return "", func() {}, fmt.Errorf("unknown load balancing strategy: %v", req.LoadBalancing.Strategy)
+			}
+			if found {
+				g.addInFlight(ep.inFlight, 1)
+				decFunc := func() {
+					g.addInFlight(ep.inFlight, -1)
+				}
+				g.mtx.RUnlock()
+				return ep.address, decFunc, nil
+			}
+		}
 		g.mtx.RUnlock()
+
+		// No suitable endpoint (none exist yet, or e.g. the requested adapter
+		// is not loaded anywhere): wait for the next endpoint change and
+		// then attempt a fresh selection.
 		select {
-		case <-g.awaitEndpoints():
+		case <-changed:
 		case <-ctx.Done():
 			return "", func() {}, ctx.Err()
 		}
-		// We have observed one endpoint change. Clear the flag so that, once
-		// endpoints exist, the loop exits and a new selection is attempted
-		// rather than blocking on further broadcasts indefinitely.
 		awaitChangeEndpoints = false
-		g.mtx.RLock()
 	}
-
-	var ep endpoint
-	var found bool
-	switch req.LoadBalancing.Strategy {
-	case v1.PrefixHashStrategy:
-		ep, found = g.chwblGetAddr(req.Adapter+req.Prefix, float64(req.LoadBalancing.PrefixHash.MeanLoadPercentage)/100, req.Adapter)
-	case v1.LeastLoadStrategy:
-		ep, found = g.getAddrLeastLoad(req.Adapter)
-	default:
-		return "", func() {}, fmt.Errorf("unknown load balancing strategy: %v", req.LoadBalancing.Strategy)
-	}
-
-	if !found {
-		g.mtx.RUnlock()
-		return g.getBestAddr(ctx, req, true)
-	}
-
-	g.addInFlight(ep.inFlight, 1)
-	decFunc := func() {
-		g.addInFlight(ep.inFlight, -1)
-	}
-	g.mtx.RUnlock()
-	return ep.address, decFunc, nil
 }
 
 func (g *group) awaitEndpoints() chan struct{} {

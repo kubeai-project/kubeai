@@ -152,6 +152,12 @@ func TestReconcileUpdatesEndpointAddress(t *testing.T) {
 	assert.Zero(t, g.totalInFlight.Load())
 }
 
+const (
+	adapterTestPod  = "pod"
+	adapterTestAddr = "10.0.0.1:8000"
+	adapterTestName = "adapter-1"
+)
+
 // TestGetBestAddrRetriesAfterAdapterLoads ensures that a request which finds
 // no suitable endpoint (e.g. the requested adapter is not loaded yet) is
 // re-evaluated once the endpoint set changes, instead of blocking on endpoint
@@ -161,12 +167,12 @@ func TestGetBestAddrRetriesAfterAdapterLoads(t *testing.T) {
 	g := newEndpointGroup(lb)
 	// A single ready endpoint that does not yet serve the requested adapter.
 	g.reconcileEndpoints(map[string]endpoint{
-		"pod": {address: "10.0.0.1:8000", adapters: map[string]struct{}{}},
+		adapterTestPod: {address: adapterTestAddr, adapters: map[string]struct{}{}},
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	req := &apiutils.Request{Adapter: "adapter-1", LoadBalancing: lb}
+	req := &apiutils.Request{Adapter: adapterTestName, LoadBalancing: lb}
 
 	type result struct {
 		addr string
@@ -174,7 +180,9 @@ func TestGetBestAddrRetriesAfterAdapterLoads(t *testing.T) {
 	}
 	resCh := make(chan result, 1)
 	go func() {
-		addr, done, err := g.getBestAddr(ctx, req, false)
+		// Start in the wait path so the test does not depend on whether the
+		// updater below runs before or after the first selection attempt.
+		addr, done, err := g.getBestAddr(ctx, req, true)
 		if done != nil {
 			done()
 		}
@@ -192,7 +200,7 @@ func TestGetBestAddrRetriesAfterAdapterLoads(t *testing.T) {
 			default:
 			}
 			g.reconcileEndpoints(map[string]endpoint{
-				"pod": {address: "10.0.0.1:8000", adapters: map[string]struct{}{"adapter-1": {}}},
+				adapterTestPod: {address: adapterTestAddr, adapters: map[string]struct{}{adapterTestName: {}}},
 			})
 			time.Sleep(5 * time.Millisecond)
 		}
@@ -201,8 +209,40 @@ func TestGetBestAddrRetriesAfterAdapterLoads(t *testing.T) {
 	select {
 	case res := <-resCh:
 		require.NoError(t, res.err)
-		assert.Equal(t, "10.0.0.1:8000", res.addr)
+		assert.Equal(t, adapterTestAddr, res.addr)
 	case <-time.After(3 * time.Second):
 		t.Fatal("getBestAddr never returned after the adapter became available")
 	}
+}
+
+// TestGetBestAddrSingleChangeIsNotMissed checks that one endpoint update is
+// enough to unblock a waiting request, regardless of whether it lands before
+// the selection attempt or after it: the request must either see the adapter
+// or be woken up by the broadcast for that update.
+func TestGetBestAddrSingleChangeIsNotMissed(t *testing.T) {
+	lb := v1.LoadBalancing{Strategy: v1.LeastLoadStrategy}
+	g := newEndpointGroup(lb)
+	g.reconcileEndpoints(map[string]endpoint{
+		adapterTestPod: {address: adapterTestAddr, adapters: map[string]struct{}{}},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req := &apiutils.Request{Adapter: adapterTestName, LoadBalancing: lb}
+
+	errCh := make(chan error, 1)
+	addrCh := make(chan string, 1)
+	go func() {
+		addr, done, err := g.getBestAddr(ctx, req, false)
+		done()
+		addrCh <- addr
+		errCh <- err
+	}()
+
+	g.reconcileEndpoints(map[string]endpoint{
+		adapterTestPod: {address: adapterTestAddr, adapters: map[string]struct{}{adapterTestName: {}}},
+	})
+
+	require.NoError(t, <-errCh, "request missed the only endpoint change")
+	assert.Equal(t, adapterTestAddr, <-addrCh)
 }
