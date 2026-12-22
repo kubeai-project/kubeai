@@ -362,13 +362,13 @@ func TestRealtimeWebSocketProxy(t *testing.T) {
 				}
 				close(upstreamReady)
 
-				buf := make([]byte, 64)
-				n, err := brw.Read(buf)
+				buf := make([]byte, len("audio-ping"))
+				_, err = io.ReadFull(brw, buf)
 				if err != nil {
 					upstreamDone <- err
 					return
 				}
-				_, err = brw.Write([]byte("echo:" + string(buf[:n])))
+				_, err = brw.Write([]byte("echo:" + string(buf)))
 				if err == nil {
 					err = brw.Flush()
 				}
@@ -415,10 +415,10 @@ func TestRealtimeWebSocketProxy(t *testing.T) {
 			_, err = conn.Write([]byte("audio-ping"))
 			require.NoError(t, err)
 
-			reply := make([]byte, 64)
-			n, err := reader.Read(reply)
+			reply := make([]byte, len("echo:audio-ping"))
+			_, err = io.ReadFull(reader, reply)
 			require.NoError(t, err)
-			require.Equal(t, "echo:audio-ping", string(reply[:n]))
+			require.Equal(t, "echo:audio-ping", string(reply))
 			require.NoError(t, <-upstreamDone)
 
 			require.NoError(t, conn.Close())
