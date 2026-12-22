@@ -66,6 +66,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "systemone requires POST", http.StatusMethodNotAllowed)
 		return
 	}
+	if r.URL.Path == apiutils.RealtimePath && r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		pr := &proxyRequest{http: r}
+		pr.sendErrorResponse(w, http.StatusMethodNotAllowed, "realtime requires GET")
+		return
+	}
 	log.Printf("url: %v", r.URL)
 
 	w.Header().Set("X-Proxy", "lingo")
