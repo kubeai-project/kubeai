@@ -18,10 +18,12 @@ import (
 
 	k8sv1 "github.com/kubeai-project/kubeai/api/k8s/v1"
 	"github.com/kubeai-project/kubeai/internal/apiutils"
+	"github.com/kubeai-project/kubeai/internal/metrics"
 	"github.com/kubeai-project/kubeai/internal/metrics/metricstest"
 	"github.com/kubeai-project/kubeai/internal/modelproxy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 type messagesBackend struct {
@@ -425,6 +427,32 @@ func TestRealtimeWebSocketProxy(t *testing.T) {
 			require.Eventually(t, func() bool {
 				return backend.acquired.Load() == backend.released.Load()
 			}, 2*time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool {
+				mets := metricstest.Collect(t)
+				for _, sm := range mets.ScopeMetrics {
+					if sm.Scope.Name != metrics.MeterName {
+						continue
+					}
+					for _, m := range sm.Metrics {
+						if m.Name != metrics.InferenceRequestsActiveMetricName {
+							continue
+						}
+						sum, ok := m.Data.(metricdata.Sum[int64])
+						if !ok {
+							return false
+						}
+						for _, dp := range sum.DataPoints {
+							modelVal, _ := dp.Attributes.Value(metrics.AttrRequestModel)
+							typeVal, _ := dp.Attributes.Value(metrics.AttrRequestType)
+							if modelVal.AsString() == tc.reqModel && typeVal.AsString() == metrics.AttrRequestTypeHTTP {
+								return dp.Value == 0
+							}
+						}
+					}
+				}
+				return false
+			}, 2*time.Second, 10*time.Millisecond)
+			metricstest.RequireActiveRequestsMetric(t, metricstest.Collect(t), tc.reqModel, 0)
 
 			require.Equal(t, tc.wantModel, backend.name)
 			require.Equal(t, tc.wantAdapter, backend.adapter)
