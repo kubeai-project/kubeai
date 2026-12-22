@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	v1 "github.com/kubeai-project/kubeai/api/k8s/v1"
@@ -78,6 +79,19 @@ func TestParseRequest(t *testing.T) {
 			expModel:  "test-model",
 			expPrefix: "test",
 		},
+		{
+			name:     "realtime model query param",
+			body:     "",
+			path:     "/v1/realtime?model=test-model",
+			expModel: "test-model",
+		},
+		{
+			name:       "realtime model and adapter query param",
+			body:       "",
+			path:       "/v1/realtime?model=test-model_test-adapter",
+			expModel:   "test-model",
+			expAdapter: "test-adapter",
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -92,12 +106,17 @@ func TestParseRequest(t *testing.T) {
 			require.Equal(t, c.expAdapter, req.Adapter, "adapter")
 			require.Equal(t, c.expPrefix, req.Prefix, "prefix")
 
-			if c.expAdapter == "" {
+			if c.expAdapter == "" && !strings.HasPrefix(c.path, RealtimePath) {
 				require.Equal(t, c.body, string(req.Body),
 					"no-adapter path must forward the client body byte-for-byte")
 			}
 		})
 	}
+
+	t.Run("realtime missing model query param", func(t *testing.T) {
+		_, err := ParseRequest(context.Background(), &mockModelClient{}, nil, RealtimePath, nil)
+		require.ErrorIs(t, err, ErrBadRequest)
+	})
 
 }
 

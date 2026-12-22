@@ -10,6 +10,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -26,6 +27,9 @@ var (
 
 // MessagesPath is the native Anthropic Messages endpoint on model servers.
 const MessagesPath = "/v1/messages"
+
+// RealtimePath is the OpenAI Realtime WebSocket endpoint on model servers.
+const RealtimePath = "/v1/realtime"
 
 // MaxMessagesBodyBytes bounds routing and retry buffering for Messages requests.
 const MaxMessagesBodyBytes int64 = 32 << 20
@@ -69,11 +73,37 @@ type ModelClient interface {
 }
 
 func ParseRequest(ctx context.Context, client ModelClient, body io.Reader, path string, headers http.Header) (*Request, error) {
+	var query url.Values
+	if basePath, rawQuery, hasQuery := strings.Cut(path, "?"); hasQuery {
+		path = basePath
+		parsed, err := url.ParseQuery(rawQuery)
+		if err != nil {
+			return nil, fmt.Errorf("%w: parse query: %w", ErrBadRequest, err)
+		}
+		query = parsed
+	}
+	return ParseRequestWithQuery(ctx, client, body, path, query, headers)
+}
+
+func ParseRequestWithQuery(ctx context.Context, client ModelClient, body io.Reader, path string, query url.Values, headers http.Header) (*Request, error) {
 	r := &Request{
 		ID: uuid.New().String(),
 	}
 
 	r.Selectors = headers.Values("X-Label-Selector")
+
+	if path == RealtimePath {
+		model := strings.TrimSpace(query.Get("model"))
+		if model == "" {
+			return nil, fmt.Errorf("%w: reading model from query: missing 'model' query parameter", ErrBadRequest)
+		}
+		r.RequestedModel = model
+		r.Model, r.Adapter = SplitModelAdapter(model)
+		if err := r.lookupModel(ctx, client, path); err != nil {
+			return nil, err
+		}
+		return r, nil
+	}
 
 	// Parse media type (with params - which are used for multipart form data)
 	var (

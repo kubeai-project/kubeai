@@ -3,9 +3,12 @@ package openaiserver
 import (
 	"bufio"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,10 +18,12 @@ import (
 
 	k8sv1 "github.com/kubeai-project/kubeai/api/k8s/v1"
 	"github.com/kubeai-project/kubeai/internal/apiutils"
+	"github.com/kubeai-project/kubeai/internal/metrics"
 	"github.com/kubeai-project/kubeai/internal/metrics/metricstest"
 	"github.com/kubeai-project/kubeai/internal/modelproxy"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
 
 type messagesBackend struct {
@@ -295,4 +300,193 @@ func TestAPIRouteAllowlist(t *testing.T) {
 		h.ServeHTTP(response, httptest.NewRequest("POST", path, nil))
 		require.Equal(t, 404, response.Code, path)
 	}
+}
+
+func TestRealtimeWebSocketProxy(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		reqModel       string
+		wantModel      string
+		wantAdapter    string
+		wantQueryModel string
+	}{
+		{
+			name:           "base model",
+			reqModel:       "decision",
+			wantModel:      "decision",
+			wantQueryModel: "decision",
+		},
+		{
+			name:           "model with adapter",
+			reqModel:       "decision_lora-a",
+			wantModel:      "decision",
+			wantAdapter:    "lora-a",
+			wantQueryModel: "lora-a",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metricstest.Init(t)
+			upstreamReady := make(chan struct{})
+			upstreamDone := make(chan error, 1)
+
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/realtime" || r.URL.Query().Get("model") != tc.wantQueryModel {
+					upstreamDone <- fmt.Errorf("unexpected upstream request: %s %s", r.Method, r.URL.String())
+					http.Error(w, "bad upstream request", http.StatusBadRequest)
+					return
+				}
+				if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+					upstreamDone <- fmt.Errorf("missing Upgrade: websocket header")
+					http.Error(w, "missing upgrade", http.StatusBadRequest)
+					return
+				}
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					upstreamDone <- fmt.Errorf("upstream does not support hijack")
+					return
+				}
+				conn, brw, err := hj.Hijack()
+				if err != nil {
+					upstreamDone <- err
+					return
+				}
+				defer conn.Close()
+
+				h := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+				accept := base64.StdEncoding.EncodeToString(h[:])
+				_, err = fmt.Fprintf(brw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
+				if err == nil {
+					err = brw.Flush()
+				}
+				if err != nil {
+					upstreamDone <- err
+					return
+				}
+				close(upstreamReady)
+
+				buf := make([]byte, len("audio-ping"))
+				_, err = io.ReadFull(brw, buf)
+				if err != nil {
+					upstreamDone <- err
+					return
+				}
+				_, err = brw.Write([]byte("echo:" + string(buf)))
+				if err == nil {
+					err = brw.Flush()
+				}
+				upstreamDone <- err
+			}))
+			defer upstream.Close()
+
+			backend := &messagesBackend{
+				systemOneBackend: systemOneBackend{
+					model: &k8sv1.Model{Spec: k8sv1.ModelSpec{
+						Engine:   k8sv1.LlamaCppEngine,
+						Features: []k8sv1.ModelFeature{k8sv1.ModelFeatureTextGeneration},
+					}},
+					address: strings.TrimPrefix(upstream.URL, "http://"),
+				},
+			}
+			proxy := httptest.NewServer(NewHandler(nil, modelproxy.NewHandler(backend, backend, 0, nil)))
+			defer proxy.Close()
+
+			proxyAddr := strings.TrimPrefix(proxy.URL, "http://")
+			conn, err := net.DialTimeout("tcp", proxyAddr, 3*time.Second)
+			require.NoError(t, err)
+			defer conn.Close()
+			require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+
+			const wsKey = "dGhlIHNhbXBsZSBub25jZQ=="
+			_, err = fmt.Fprintf(
+				conn,
+				"GET /openai/v1/realtime?model=%s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\nX-Label-Selector: pool=rt\r\n\r\n",
+				tc.reqModel, proxyAddr, wsKey,
+			)
+			require.NoError(t, err)
+
+			reader := bufio.NewReader(conn)
+			resp, err := http.ReadResponse(reader, &http.Request{Method: http.MethodGet})
+			require.NoError(t, err)
+			require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+			require.Equal(t, "websocket", strings.ToLower(resp.Header.Get("Upgrade")))
+			require.NotEmpty(t, resp.Header.Get("Sec-WebSocket-Accept"))
+
+			<-upstreamReady
+			metricstest.RequireActiveRequestsMetric(t, metricstest.Collect(t), tc.reqModel, 1)
+
+			_, err = conn.Write([]byte("audio-ping"))
+			require.NoError(t, err)
+
+			reply := make([]byte, len("echo:audio-ping"))
+			_, err = io.ReadFull(reader, reply)
+			require.NoError(t, err)
+			require.Equal(t, "echo:audio-ping", string(reply))
+			require.NoError(t, <-upstreamDone)
+
+			require.NoError(t, conn.Close())
+			require.Eventually(t, func() bool {
+				return backend.acquired.Load() == backend.released.Load()
+			}, 2*time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool {
+				mets := metricstest.Collect(t)
+				for _, sm := range mets.ScopeMetrics {
+					if sm.Scope.Name != metrics.MeterName {
+						continue
+					}
+					for _, m := range sm.Metrics {
+						if m.Name != metrics.InferenceRequestsActiveMetricName {
+							continue
+						}
+						sum, ok := m.Data.(metricdata.Sum[int64])
+						if !ok {
+							return false
+						}
+						for _, dp := range sum.DataPoints {
+							modelVal, _ := dp.Attributes.Value(metrics.AttrRequestModel)
+							typeVal, _ := dp.Attributes.Value(metrics.AttrRequestType)
+							if modelVal.AsString() == tc.reqModel && typeVal.AsString() == metrics.AttrRequestTypeHTTP {
+								return dp.Value == 0
+							}
+						}
+					}
+				}
+				return false
+			}, 2*time.Second, 10*time.Millisecond)
+			metricstest.RequireActiveRequestsMetric(t, metricstest.Collect(t), tc.reqModel, 0)
+
+			require.Equal(t, tc.wantModel, backend.name)
+			require.Equal(t, tc.wantAdapter, backend.adapter)
+			require.Equal(t, []string{"pool=rt"}, backend.selectors)
+			require.EqualValues(t, 1, backend.scaled.Load())
+		})
+	}
+}
+
+func TestRealtimeErrors(t *testing.T) {
+	metricstest.Init(t)
+	backend := &messagesBackend{
+		systemOneBackend: systemOneBackend{
+			model: &k8sv1.Model{Spec: k8sv1.ModelSpec{Features: []k8sv1.ModelFeature{k8sv1.ModelFeatureTextGeneration}}},
+		},
+	}
+	h := NewHandler(nil, modelproxy.NewHandler(backend, backend, 0, nil))
+
+	t.Run("missing model query parameter", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openai/v1/realtime", nil))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+	})
+
+	t.Run("unknown model", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openai/v1/realtime?model=missing", nil))
+		require.Equal(t, http.StatusNotFound, rec.Code)
+	})
+
+	t.Run("method not allowed", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/openai/v1/realtime?model=decision", nil))
+		require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+		require.Equal(t, http.MethodGet, rec.Header().Get("Allow"))
+	})
 }

@@ -28,7 +28,7 @@ func (h *Handler) parseProxyRequest(r *http.Request) (*proxyRequest, error) {
 		status: http.StatusOK,
 	}
 
-	apiReq, err := apiutils.ParseRequest(r.Context(), h.modelClient, r.Body, r.URL.Path, r.Header)
+	apiReq, err := apiutils.ParseRequestWithQuery(r.Context(), h.modelClient, r.Body, r.URL.Path, r.URL.Query(), r.Header)
 	if err != nil {
 		return pr, err
 	}
@@ -105,6 +105,13 @@ func anthropicErrorType(status int) string {
 // read (i.e. if the body was inspected to determine the model).
 func (pr *proxyRequest) httpRequest() *http.Request {
 	clone := pr.http.Clone(pr.http.Context())
+	if pr.http.URL.Path == apiutils.RealtimePath && pr.Adapter != "" {
+		urlCopy := *pr.http.URL
+		q := urlCopy.Query()
+		q.Set("model", pr.Adapter)
+		urlCopy.RawQuery = q.Encode()
+		clone.URL = &urlCopy
+	}
 	if pr.Body != nil {
 		clone.Body = io.NopCloser(bytes.NewReader(pr.Body))
 		// The buffered body has a known ContentLength. Keeping the incoming
