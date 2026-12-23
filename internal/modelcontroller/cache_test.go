@@ -60,6 +60,10 @@ func Test_finalizeCache(t *testing.T) {
 			cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(model, pvc).Build()
 			for _, name := range c.existingJobs {
 				require.NoError(t, cl.Create(t.Context(), &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: name}}))
+				require.NoError(t, cl.Create(t.Context(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+					Name:   name,
+					Labels: map[string]string{batchv1.JobNameLabel: name},
+				}}))
 			}
 
 			require.NoError(t, cl.Get(t.Context(), client.ObjectKeyFromObject(model), model))
@@ -81,6 +85,10 @@ func Test_finalizeCache(t *testing.T) {
 				gotJobs = append(gotJobs, job.Name)
 			}
 			require.ElementsMatch(t, c.wantJobs, gotJobs)
+
+			pods := &corev1.PodList{}
+			require.NoError(t, cl.List(t.Context(), pods))
+			require.Empty(t, pods.Items, "Job Pods should be deleted")
 		})
 	}
 }
