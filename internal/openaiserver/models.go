@@ -46,7 +46,9 @@ func (h *Handler) getModels(w http.ResponseWriter, r *http.Request) {
 		// so we just do multiple queries and merge the results.
 		labelSelector := client.MatchingLabels{kubeaiv1.ModelFeatureLabelDomain + "/" + feature: "true"}
 		list := &kubeaiv1.ModelList{}
-		opts := append([]client.ListOption{labelSelector}, listOpts...)
+		// MatchingLabels adds to the existing selector, whereas
+		// MatchingLabelsSelector replaces it. Apply the feature last.
+		opts := append(listOpts, labelSelector)
 		if err := h.K8sClient.List(r.Context(), list, opts...); err != nil {
 			sendErrorResponse(w, http.StatusInternalServerError, "failed to list models: %v", err)
 			return

@@ -45,6 +45,8 @@ func TestModelDiscovery(t *testing.T) {
 			{"classification", "?feature=TextClassification", "", []string{"TextClassification"}, 200, false},
 			{"chat", "?feature=TextGeneration", "", []string{"TextGeneration"}, 200, false},
 			{"union deduplicated", "?feature=TextGeneration&feature=TextEmbedding&feature=TextGeneration", "", []string{"TextGeneration", "TextEmbedding"}, 200, false},
+			{"union with labels", "?feature=TextGeneration&feature=TextEmbedding", "team in (support,search)", []string{"TextGeneration", "TextEmbedding"}, 200, false},
+			{"feature with no matching labels", "?feature=TextGeneration", "team=missing", []string{}, 200, false},
 			{"labels without feature", "", "team=support", []string{"TextGeneration", "TextEmbedding", "Reranking", "SpeechToText", "SystemOne", "TextClassification"}, 200, false},
 			{"empty", "", "team=missing", []string{}, 200, false},
 			{"unknown feature", "?feature=Unknown", "", []string{}, 200, false},
