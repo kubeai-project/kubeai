@@ -26,7 +26,7 @@ kubeai_inference_requests_active{request_model="llama_sql",request_type="http"} 
 	agg := newMetricsAggregation()
 	for _, body := range replicas {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(w, body)
+			_, _ = fmt.Fprint(w, body)
 		}))
 		defer srv.Close()
 		require.NoError(t, scrapeAndAggregateMetrics(agg, srv.URL))
