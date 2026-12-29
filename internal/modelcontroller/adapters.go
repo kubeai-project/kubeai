@@ -48,7 +48,7 @@ func (r *ModelReconciler) reconcileAdapters(ctx context.Context, pods []*corev1.
 		}
 
 		if serverRestartedSinceAdapterLoad(pod) {
-			if err := r.updatePodAdaptersNotLoaded(ctx, pod, adapters); err != nil {
+			if err := r.updatePodAdaptersNotLoaded(ctx, pod); err != nil {
 				return fmt.Errorf("reset adapter labels of restarted pod %q: %w", pod.Namespace+"/"+pod.Name, err)
 			}
 		}
@@ -56,10 +56,12 @@ func (r *ModelReconciler) reconcileAdapters(ctx context.Context, pods []*corev1.
 		deletionCandidates := getLabelledAdapters(pod)
 
 		for _, adapter := range adapters {
-			if k8sutils.GetLabel(pod, v1.PodAdapterLabel(adapter.Name)) != k8sutils.StringHash(adapter.URL) {
+			label := k8sutils.GetLabel(pod, v1.PodAdapterLabel(adapter.Name))
+			if label != k8sutils.StringHash(adapter.URL) {
 				param.toEnsure = append(param.toEnsure, adapter)
-			} else {
-				// Matches, so don't delete.
+			}
+			if label == "" || label == k8sutils.StringHash(adapter.URL) {
+				// Not loaded or matches, so don't delete.
 				delete(deletionCandidates, adapter.Name)
 			}
 		}
@@ -246,13 +248,10 @@ func (r *ModelReconciler) updatePodAdapterLoaded(ctx context.Context, pod *corev
 	return r.updatePodAddLabel(ctx, pod, v1.PodAdapterLabel(adapter.Name), k8sutils.StringHash(adapter.URL))
 }
 
-// updatePodAdaptersNotLoaded removes the labels of the given adapters, so that they are loaded again.
-// The labels of other adapters are emptied. They are not loaded either, but their files still have
-// to be deleted.
-func (r *ModelReconciler) updatePodAdaptersNotLoaded(ctx context.Context, pod *corev1.Pod, adapters []v1.Adapter) error {
-	for _, adapter := range adapters {
-		delete(pod.Labels, v1.PodAdapterLabel(adapter.Name))
-	}
+// updatePodAdaptersNotLoaded empties the adapter labels of the pod. The keys are kept, because the
+// files of the adapters are still there. They have to be deleted if an adapter is removed from the
+// Model.
+func (r *ModelReconciler) updatePodAdaptersNotLoaded(ctx context.Context, pod *corev1.Pod) error {
 	for adapterID := range getLabelledAdapters(pod) {
 		pod.Labels[v1.PodAdapterLabel(adapterID)] = ""
 	}

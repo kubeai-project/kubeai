@@ -70,13 +70,13 @@ func TestReconcileAdaptersAfterServerRestart(t *testing.T) {
 			requireLoaded := func(adapters []v1.Adapter, expLoaded bool) {
 				t.Helper()
 				for _, adapter := range adapters {
+					require.Contains(t, pod.Labels, v1.PodAdapterLabel(adapter.Name), "the files are still there")
 					expValue := ""
 					if expLoaded {
 						expValue = k8sutils.StringHash(adapter.URL)
 					}
 					require.Equal(t, expValue, k8sutils.GetLabel(pod, v1.PodAdapterLabel(adapter.Name)), adapter.Name)
 				}
-				require.Contains(t, pod.Labels, v1.PodAdapterLabel(obsolete.Name), "files still have to be deleted")
 			}
 			reconcile := func() {
 				t.Helper()
