@@ -113,13 +113,14 @@ KubeAI reads the cache profile when it creates a PVC. After correcting `storageS
 
 > **Warning:** Never use this procedure on a `Bound` PVC. With `reclaimPolicy: Retain`, the persistent volume and Azure share retain the weights, and the share continues to incur charges. A replacement claim can bind to a new, empty share. Recover the retained volume manually, or delete it and the share only if you no longer need the data.
 
-**Identify the loader Job.** These commands assume the `kubeai` Helm release shown above. Run them in the affected Model's namespace.
+**Identify the loader Job.** These commands assume the `kubeai` Helm release shown above. Set `MODEL_NAMESPACE` to the affected Model's namespace and `RELEASE_NAMESPACE` to the Helm release's namespace. They can differ when KubeAI watches Models in another namespace.
 
 ```bash
-# In the affected Model's namespace, identify the loader and check its PVC.
-kubectl get jobs -o custom-columns='JOB:.metadata.name,OWNER:.metadata.ownerReferences[*].name,CLAIMS:.spec.template.spec.volumes[*].persistentVolumeClaim.claimName'
-kubectl describe pvc shared-model-cache-azurefiles-ssd-v2
-kubectl get deployment kubeai -o custom-columns='REPLICAS:.spec.replicas,SELECTOR:.spec.selector.matchLabels'
+MODEL_NAMESPACE=default
+RELEASE_NAMESPACE=default
+kubectl -n "$MODEL_NAMESPACE" get jobs -o custom-columns='JOB:.metadata.name,OWNER:.metadata.ownerReferences[*].name,CLAIMS:.spec.template.spec.volumes[*].persistentVolumeClaim.claimName'
+kubectl -n "$MODEL_NAMESPACE" describe pvc shared-model-cache-azurefiles-ssd-v2
+kubectl -n "$RELEASE_NAMESPACE" get deployment kubeai -o custom-columns='REPLICAS:.spec.replicas,SELECTOR:.spec.selector.matchLabels'
 ```
 
 Stop if the PVC isn't `Pending`, other workloads use it, or you can't verify the loader's Model owner and claim. Replace `LOADER_JOB_NAME` with that Job's name.
@@ -129,38 +130,50 @@ Stop if the PVC isn't `Pending`, other workloads use it, or you can't verify the
 Before scaling down, verify the Deployment name and selector, record the original replica count, and pause any automation that might scale KubeAI back up.
 
 ```bash
-kubectl scale deployment/kubeai --replicas=0
-kubectl get pods -l app.kubernetes.io/name=kubeai,app.kubernetes.io/instance=kubeai
+kubectl -n "$RELEASE_NAMESPACE" scale deployment/kubeai --replicas=0
+kubectl -n "$RELEASE_NAMESPACE" get pods -l app.kubernetes.io/name=kubeai,app.kubernetes.io/instance=kubeai
 ```
 
-**Replace the claim.** Repeat the Pod query until it succeeds and returns no Pods, including terminating ones. Only then run the following commands. They check that the claim is `Pending` before deleting the Job and again after the loader's Pods are gone.
+**Replace the claim.** Repeat the Pod query until it succeeds and returns no Pods, including terminating ones. Only then run the following commands. They check that the claim is `Pending` before deleting the Job and again after the loader's Pods are gone. The deletion request uses the UID and resource version from the second check, so the API server rejects it if the claim changes or is replaced before deletion.
 
 ```bash
 (
   set -e
+  : "${MODEL_NAMESPACE:?Set MODEL_NAMESPACE before running recovery}"
   pvc=shared-model-cache-azurefiles-ssd-v2
   pending() {
-    phase=$(kubectl get pvc "$pvc" -o jsonpath='{.status.phase}')
-    if [ "$phase" != Pending ]; then
-      echo "Stopping: $pvc is not Pending (phase: $phase)." >&2
+    snapshot=$(kubectl -n "$MODEL_NAMESPACE" get pvc "$pvc" -o jsonpath='{.status.phase}{"\t"}{.metadata.uid}{"\t"}{.metadata.resourceVersion}')
+    read -r phase uid resource_version <<< "$snapshot"
+    if [ "$phase" != Pending ] || [ -z "$uid" ] || [ -z "$resource_version" ]; then
+      echo "Stopping: $pvc is not Pending or its UID/resource version is missing (phase: $phase)." >&2
       exit 1
     fi
   }
   pending
-  kubectl delete job LOADER_JOB_NAME --cascade=foreground --wait=true --timeout=120s
+  kubectl -n "$MODEL_NAMESPACE" delete job LOADER_JOB_NAME --cascade=foreground --wait=true --timeout=120s
   pending
-  kubectl delete pvc "$pvc" --wait=true --timeout=120s
+  kubectl delete --raw="/api/v1/namespaces/$MODEL_NAMESPACE/persistentvolumeclaims/$pvc" -f - <<EOF
+{
+  "apiVersion": "v1",
+  "kind": "DeleteOptions",
+  "preconditions": {
+    "uid": "$uid",
+    "resourceVersion": "$resource_version"
+  }
+}
+EOF
+  kubectl -n "$MODEL_NAMESPACE" wait --for=delete "pvc/$pvc" --timeout=120s
 )
 ```
 
-If a command fails, stop and inspect the Job, Pods, and PVC. Don't force deletion or remove finalizers. If you abort recovery, restore service only when no deletion is in progress.
+If a command fails, stop and inspect the Job, Pods, and PVC. A failed precondition means the PVC changed; don't retry deletion without the preconditions. Don't force deletion or remove finalizers. If you abort recovery, restore service only when no deletion is in progress.
 
 **Restore KubeAI.** Wait for deletion to finish before resuming reconciliation. Replace `ORIGINAL_COUNT` with the replica count you recorded. Resume any paused automation after the rollout completes.
 
 ```bash
-kubectl scale deployment/kubeai --replicas=ORIGINAL_COUNT
-kubectl rollout status deployment/kubeai
-kubectl get pvc shared-model-cache-azurefiles-ssd-v2
+kubectl -n "$RELEASE_NAMESPACE" scale deployment/kubeai --replicas=ORIGINAL_COUNT
+kubectl -n "$RELEASE_NAMESPACE" rollout status deployment/kubeai
+kubectl -n "$MODEL_NAMESPACE" get pvc shared-model-cache-azurefiles-ssd-v2
 ```
 
 ### Check the claim and loader Job
