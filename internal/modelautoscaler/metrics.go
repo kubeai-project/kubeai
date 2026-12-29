@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/kubeai-project/kubeai/internal/apiutils"
 	"github.com/kubeai-project/kubeai/internal/metrics"
 	io_prometheus_client "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
@@ -59,8 +60,10 @@ func scrapeAndAggregateMetrics(agg *metricsAggregation, url string) error {
 		for _, m := range fam.Metric {
 			for _, label := range m.Label {
 				if label.GetName() == metrics.OtelAttrToPromLabel(metrics.AttrRequestModel) {
-					agg.activeRequestsByModel[label.GetValue()] = append(
-						agg.activeRequestsByModel[label.GetValue()],
+					// Requests for an adapter ("<model>_<adapter>") are served by the Pods of the Model.
+					modelName, _ := apiutils.SplitModelAdapter(label.GetValue())
+					agg.activeRequestsByModel[modelName] = append(
+						agg.activeRequestsByModel[modelName],
 						getMetricsValue(fam, m),
 					)
 				}
