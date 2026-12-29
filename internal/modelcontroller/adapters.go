@@ -21,7 +21,7 @@ const (
 // of the adapter URL.
 // At request-time, the endpoint resolver will inspect these labels to determine which adapters
 // are loaded in the pod.
-// Adapters are lost when the server container restarts. The labels are removed in that case, so
+// Adapters are lost when the server container restarts. The labels are reset in that case, so
 // that the adapters are loaded again and the pod gets no requests for them until then.
 func (r *ModelReconciler) reconcileAdapters(ctx context.Context, pods []*corev1.Pod, adapters []v1.Adapter) error {
 	type reconcileParam struct {
@@ -48,8 +48,8 @@ func (r *ModelReconciler) reconcileAdapters(ctx context.Context, pods []*corev1.
 		}
 
 		if serverRestartedSinceAdapterLoad(pod) {
-			if err := r.updatePodRemoveAdapterLabels(ctx, pod, adapters); err != nil {
-				return fmt.Errorf("remove adapter labels from restarted pod %q: %w", pod.Namespace+"/"+pod.Name, err)
+			if err := r.updatePodAdaptersNotLoaded(ctx, pod, adapters); err != nil {
+				return fmt.Errorf("reset adapter labels of restarted pod %q: %w", pod.Namespace+"/"+pod.Name, err)
 			}
 		}
 
@@ -246,11 +246,15 @@ func (r *ModelReconciler) updatePodAdapterLoaded(ctx context.Context, pod *corev
 	return r.updatePodAddLabel(ctx, pod, v1.PodAdapterLabel(adapter.Name), k8sutils.StringHash(adapter.URL))
 }
 
-// updatePodRemoveAdapterLabels removes the labels of the given adapters. Labels of other adapters
-// are kept, because they mark adapters that still have to be unloaded and deleted.
-func (r *ModelReconciler) updatePodRemoveAdapterLabels(ctx context.Context, pod *corev1.Pod, adapters []v1.Adapter) error {
+// updatePodAdaptersNotLoaded removes the labels of the given adapters, so that they are loaded again.
+// The labels of other adapters are emptied. They are not loaded either, but their files still have
+// to be deleted.
+func (r *ModelReconciler) updatePodAdaptersNotLoaded(ctx context.Context, pod *corev1.Pod, adapters []v1.Adapter) error {
 	for _, adapter := range adapters {
 		delete(pod.Labels, v1.PodAdapterLabel(adapter.Name))
+	}
+	for adapterID := range getLabelledAdapters(pod) {
+		pod.Labels[v1.PodAdapterLabel(adapterID)] = ""
 	}
 	if err := r.Update(ctx, pod); err != nil {
 		return fmt.Errorf("update pod labels: %w", err)
@@ -262,7 +266,7 @@ func (r *ModelReconciler) updatePodRemoveAdapterLabels(ctx context.Context, pod 
 // labelled adapters were loaded into.
 func serverRestartedSinceAdapterLoad(pod *corev1.Pod) bool {
 	status := serverContainerStatus(pod)
-	if status == nil || status.ContainerID == "" || len(getLabelledAdapters(pod)) == 0 {
+	if status == nil || status.ContainerID == "" || !hasLoadedAdapters(pod) {
 		return false
 	}
 	loadedInto := k8sutils.GetAnnotation(pod, v1.PodAdaptersContainerIDAnnotation)
@@ -271,6 +275,15 @@ func serverRestartedSinceAdapterLoad(pod *corev1.Pod) bool {
 		return status.RestartCount > 0
 	}
 	return loadedInto != status.ContainerID
+}
+
+func hasLoadedAdapters(pod *corev1.Pod) bool {
+	for adapterID := range getLabelledAdapters(pod) {
+		if pod.Labels[v1.PodAdapterLabel(adapterID)] != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func serverContainerStatus(pod *corev1.Pod) *corev1.ContainerStatus {

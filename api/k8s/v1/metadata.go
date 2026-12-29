@@ -23,6 +23,8 @@ func PVCModelAnnotation(modelName string) string {
 }
 
 const (
+	// PodAdapterLabelPrefix is the prefix of the label keys that mark the adapters of a Pod.
+	// The value is a hash of the adapter URL, or empty if the adapter is not loaded.
 	PodAdapterLabelPrefix = "adapter.kubeai.org/"
 
 	// PodAdaptersContainerIDAnnotation is the annotation key used to store the ID

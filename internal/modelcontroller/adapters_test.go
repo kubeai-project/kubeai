@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	v1 "github.com/kubeai-project/kubeai/api/k8s/v1"
+	"github.com/kubeai-project/kubeai/internal/k8sutils"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,19 +21,19 @@ func TestReconcileAdaptersAfterServerRestart(t *testing.T) {
 		{Name: "sql", URL: "hf://org/sql"},
 		{Name: "chat", URL: "hf://org/chat"},
 	}
-	// Not in the Model anymore, but not unloaded yet.
+	// Not in the Model anymore, but its files were not deleted yet.
 	obsolete := v1.Adapter{Name: "old", URL: "hf://org/old"}
 
 	cases := map[string]struct {
 		restarted bool
 		// noStoredID simulates adapters that were loaded before KubeAI stored the container ID.
-		noStoredID  bool
-		expAdapters int
+		noStoredID bool
+		expLoaded  bool
 	}{
-		"no restart":                {expAdapters: 2},
-		"restart":                   {restarted: true, expAdapters: 0},
-		"no stored ID, no restart":  {noStoredID: true, expAdapters: 2},
-		"no stored ID, one restart": {noStoredID: true, restarted: true, expAdapters: 0},
+		"no restart":                {expLoaded: true},
+		"restart":                   {restarted: true, expLoaded: false},
+		"no stored ID, no restart":  {noStoredID: true, expLoaded: true},
+		"no stored ID, one restart": {noStoredID: true, restarted: true, expLoaded: false},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -66,23 +67,34 @@ func TestReconcileAdaptersAfterServerRestart(t *testing.T) {
 				require.NoError(t, r.Status().Update(ctx, pod))
 			}
 
+			requireLoaded := func(adapters []v1.Adapter, expLoaded bool) {
+				t.Helper()
+				for _, adapter := range adapters {
+					expValue := ""
+					if expLoaded {
+						expValue = k8sutils.StringHash(adapter.URL)
+					}
+					require.Equal(t, expValue, k8sutils.GetLabel(pod, v1.PodAdapterLabel(adapter.Name)), adapter.Name)
+				}
+				require.Contains(t, pod.Labels, v1.PodAdapterLabel(obsolete.Name), "files still have to be deleted")
+			}
 			reconcile := func() {
-				err := r.reconcileAdapters(ctx, []*corev1.Pod{pod}, adapters)
-				require.ErrorIs(t, err, errReturnEarly)
+				t.Helper()
+				require.ErrorIs(t, r.reconcileAdapters(ctx, []*corev1.Pod{pod}, adapters), errReturnEarly)
 				require.NoError(t, r.Get(ctx, client.ObjectKeyFromObject(pod), pod))
 			}
-			reconcile()
-			labelled := getLabelledAdapters(pod)
-			require.Contains(t, labelled, obsolete.Name, "still has to be unloaded")
-			require.Len(t, labelled, c.expAdapters+1)
-			require.Contains(t, pod.Labels, appKubernetesIOName, "other labels are kept")
 
-			// Adapters that were loaded into the current container stay.
+			reconcile()
+			requireLoaded(append([]v1.Adapter{obsolete}, adapters...), c.expLoaded)
+
+			// The adapters of the Model are loaded into the current container.
 			for _, adapter := range adapters {
 				require.NoError(t, r.updatePodAdapterLoaded(ctx, pod, adapter))
 			}
 			reconcile()
-			require.Len(t, getLabelledAdapters(pod), len(adapters)+1)
+			requireLoaded(adapters, true)
+			// The other one was not, so it would be loaded if it was added to the Model again.
+			requireLoaded([]v1.Adapter{obsolete}, c.expLoaded)
 		})
 	}
 }
