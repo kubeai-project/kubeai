@@ -48,7 +48,7 @@ func (r *ModelReconciler) reconcileAdapters(ctx context.Context, pods []*corev1.
 		}
 
 		if serverRestartedSinceAdapterLoad(pod) {
-			if err := r.updatePodRemoveAdapterLabels(ctx, pod); err != nil {
+			if err := r.updatePodRemoveAdapterLabels(ctx, pod, adapters); err != nil {
 				return fmt.Errorf("remove adapter labels from restarted pod %q: %w", pod.Namespace+"/"+pod.Name, err)
 			}
 		}
@@ -246,9 +246,11 @@ func (r *ModelReconciler) updatePodAdapterLoaded(ctx context.Context, pod *corev
 	return r.updatePodAddLabel(ctx, pod, v1.PodAdapterLabel(adapter.Name), k8sutils.StringHash(adapter.URL))
 }
 
-func (r *ModelReconciler) updatePodRemoveAdapterLabels(ctx context.Context, pod *corev1.Pod) error {
-	for adapterID := range getLabelledAdapters(pod) {
-		delete(pod.Labels, v1.PodAdapterLabel(adapterID))
+// updatePodRemoveAdapterLabels removes the labels of the given adapters. Labels of other adapters
+// are kept, because they mark adapters that still have to be unloaded and deleted.
+func (r *ModelReconciler) updatePodRemoveAdapterLabels(ctx context.Context, pod *corev1.Pod, adapters []v1.Adapter) error {
+	for _, adapter := range adapters {
+		delete(pod.Labels, v1.PodAdapterLabel(adapter.Name))
 	}
 	if err := r.Update(ctx, pod); err != nil {
 		return fmt.Errorf("update pod labels: %w", err)

@@ -20,6 +20,8 @@ func TestReconcileAdaptersAfterServerRestart(t *testing.T) {
 		{Name: "sql", URL: "hf://org/sql"},
 		{Name: "chat", URL: "hf://org/chat"},
 	}
+	// Not in the Model anymore, but not unloaded yet.
+	obsolete := v1.Adapter{Name: "old", URL: "hf://org/old"}
 
 	cases := map[string]struct {
 		restarted bool
@@ -51,7 +53,7 @@ func TestReconcileAdaptersAfterServerRestart(t *testing.T) {
 				Client: fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(pod).WithStatusSubresource(pod).Build(),
 			}
 			require.NoError(t, r.Get(ctx, client.ObjectKeyFromObject(pod), pod))
-			for _, adapter := range adapters {
+			for _, adapter := range append([]v1.Adapter{obsolete}, adapters...) {
 				require.NoError(t, r.updatePodAdapterLoaded(ctx, pod, adapter))
 			}
 			if c.noStoredID {
@@ -64,12 +66,23 @@ func TestReconcileAdaptersAfterServerRestart(t *testing.T) {
 				require.NoError(t, r.Status().Update(ctx, pod))
 			}
 
-			err := r.reconcileAdapters(ctx, []*corev1.Pod{pod}, adapters)
-			require.ErrorIs(t, err, errReturnEarly)
-
-			require.NoError(t, r.Get(ctx, client.ObjectKeyFromObject(pod), pod))
-			require.Len(t, getLabelledAdapters(pod), c.expAdapters)
+			reconcile := func() {
+				err := r.reconcileAdapters(ctx, []*corev1.Pod{pod}, adapters)
+				require.ErrorIs(t, err, errReturnEarly)
+				require.NoError(t, r.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+			}
+			reconcile()
+			labelled := getLabelledAdapters(pod)
+			require.Contains(t, labelled, obsolete.Name, "still has to be unloaded")
+			require.Len(t, labelled, c.expAdapters+1)
 			require.Contains(t, pod.Labels, appKubernetesIOName, "other labels are kept")
+
+			// Adapters that were loaded into the current container stay.
+			for _, adapter := range adapters {
+				require.NoError(t, r.updatePodAdapterLoaded(ctx, pod, adapter))
+			}
+			reconcile()
+			require.Len(t, getLabelledAdapters(pod), len(adapters)+1)
 		})
 	}
 }
