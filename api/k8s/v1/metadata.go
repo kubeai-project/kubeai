@@ -24,6 +24,10 @@ func PVCModelAnnotation(modelName string) string {
 
 const (
 	PodAdapterLabelPrefix = "adapter.kubeai.org/"
+
+	// PodAdaptersContainerIDAnnotation is the annotation key used to store the ID
+	// of the server container that the adapters of the Pod were loaded into.
+	PodAdaptersContainerIDAnnotation = "adapters.kubeai.org/container-id"
 )
 
 func PodAdapterLabel(adapterID string) string {
