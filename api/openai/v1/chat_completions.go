@@ -395,7 +395,7 @@ type ChatCompletionRequest struct {
 
 	// Stop sequences are up to 4 sequences where the API will stop generating further tokens.
 	// +optional
-	Stop []string `json:"stop,omitzero"`
+	Stop StopSequences `json:"stop,omitzero"`
 
 	// PresencePenalty is a number between -2.0 and 2.0.
 	// Positive values penalize new tokens based on whether they appear in the text so far,
