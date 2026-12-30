@@ -23,7 +23,7 @@ func (fakeModelClient) LookupModel(context.Context, string, string, []string) (*
 	return &v1.Model{}, nil
 }
 
-func (fakeModelClient) ScaleAtLeastOneReplica(context.Context, string) error { return nil }
+func (fakeModelClient) ScaleAtLeastOneReplica(context.Context, string, string) error { return nil }
 
 type fakeLoadBalancer struct{ addr string }
 
