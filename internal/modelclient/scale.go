@@ -7,16 +7,21 @@ import (
 
 	kubeaiv1 "github.com/kubeai-project/kubeai/api/k8s/v1"
 	autoscalingv1 "k8s.io/api/autoscaling/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func (c *ModelClient) ScaleAtLeastOneReplica(ctx context.Context, model string) error {
-	obj, err := c.LookupModel(ctx, model, "", nil)
-	if err != nil {
-		return fmt.Errorf("lookup model: %w", err)
-	}
-	if obj == nil {
-		return fmt.Errorf("model %q not found", model)
+// ScaleAtLeastOneReplica scales the Model up from zero. The namespace is the
+// one the request was resolved to, so that the Model that gets scaled is the
+// same one the load balancer waits on when a name exists in several namespaces.
+func (c *ModelClient) ScaleAtLeastOneReplica(ctx context.Context, namespace, model string) error {
+	obj := &kubeaiv1.Model{}
+	if err := c.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: model}, obj); err != nil {
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("model %q not found", model)
+		}
+		return fmt.Errorf("get model: %w", err)
 	}
 
 	if obj.Spec.AutoscalingDisabled {

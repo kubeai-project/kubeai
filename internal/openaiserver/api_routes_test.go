@@ -201,7 +201,7 @@ type messagesFailureBackend struct {
 	scaleError, addressError error
 }
 
-func (b *messagesFailureBackend) ScaleAtLeastOneReplica(context.Context, string) error {
+func (b *messagesFailureBackend) ScaleAtLeastOneReplica(context.Context, string, string) error {
 	return b.scaleError
 }
 

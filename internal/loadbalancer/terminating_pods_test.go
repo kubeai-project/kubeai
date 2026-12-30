@@ -57,11 +57,11 @@ func TestReconcileStopsRoutingToTerminatingPods(t *testing.T) {
 				require.NoError(t, err)
 			}
 			reconcile(draining)
-			request := &apiutils.Request{Model: model.Name, LoadBalancing: lb}
+			request := &apiutils.Request{Model: model.Name, ModelNamespace: model.Namespace, LoadBalancing: lb}
 			address, finishOld, err := r.AwaitBestAddress(ctx, request)
 			require.NoError(t, err)
 			require.Equal(t, "10.0.0.1:8000", address)
-			g, ok := r.getEndpointGroup(model.Name)
+			g, ok := r.getEndpointGroup(model.Namespace, model.Name)
 			require.True(t, ok)
 			t.Cleanup(func() {
 				finishOld()
@@ -74,7 +74,7 @@ func TestReconcileStopsRoutingToTerminatingPods(t *testing.T) {
 			require.NotNil(t, got.DeletionTimestamp)
 			require.Equal(t, corev1.ConditionTrue, got.Status.Conditions[0].Status)
 			reconcile(draining)
-			require.Equal(t, []string{"10.0.0.2:8000"}, r.GetAllAddresses(model.Name))
+			require.Equal(t, []string{"10.0.0.2:8000"}, r.GetAllAddresses(model.Namespace, model.Name))
 			address, finishNew, err := r.AwaitBestAddress(ctx, request)
 			require.NoError(t, err)
 			require.Equal(t, "10.0.0.2:8000", address)
@@ -82,7 +82,7 @@ func TestReconcileStopsRoutingToTerminatingPods(t *testing.T) {
 			require.EqualValues(t, 1, g.totalInFlight.Load(), "the draining request remains accounted for")
 			require.NoError(t, r.Delete(ctx, healthy))
 			reconcile(healthy)
-			require.Empty(t, r.GetAllAddresses(model.Name))
+			require.Empty(t, r.GetAllAddresses(model.Namespace, model.Name))
 			cancelled, cancel := context.WithCancel(ctx)
 			cancel()
 			_, _, err = r.AwaitBestAddress(cancelled, request)
@@ -97,23 +97,23 @@ func TestReconcileRemovesAlreadyDeletedPod(t *testing.T) {
 			metricstest.Init(t)
 			lb := v1.LoadBalancing{Strategy: strategy, PrefixHash: v1.PrefixHash{Replication: 10, MeanLoadPercentage: 125}}
 			r := &LoadBalancer{Client: routingTestClient(t), groups: map[string]*group{}}
-			g := r.getOrCreateEndpointGroup("decision", lb)
+			g := r.getOrCreateEndpointGroup("default", "decision", lb)
 			g.reconcileEndpoints(map[string]endpoint{
 				"default/deleted": {address: "10.0.0.1:8000"},
 				"other/deleted":   {address: "10.0.0.2:8000"},
 			})
-			r.getOrCreateEndpointGroup("unrelated", lb).reconcileEndpoints(map[string]endpoint{
+			r.getOrCreateEndpointGroup("default", "unrelated", lb).reconcileEndpoints(map[string]endpoint{
 				"default/healthy": {address: "10.0.0.3:8000"},
 			})
 			for i := 0; i < 2; i++ {
 				_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "default", Name: "deleted"}})
 				require.NoError(t, err)
 			}
-			require.Equal(t, []string{"10.0.0.2:8000"}, r.GetAllAddresses("decision"))
-			require.Equal(t, []string{"10.0.0.3:8000"}, r.GetAllAddresses("unrelated"))
+			require.Equal(t, []string{"10.0.0.2:8000"}, r.GetAllAddresses("default", "decision"))
+			require.Equal(t, []string{"10.0.0.3:8000"}, r.GetAllAddresses("default", "unrelated"))
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			address, finish, err := r.AwaitBestAddress(ctx, &apiutils.Request{Model: "decision", LoadBalancing: lb})
+			address, finish, err := r.AwaitBestAddress(ctx, &apiutils.Request{Model: "decision", ModelNamespace: "default", LoadBalancing: lb})
 			require.NoError(t, err)
 			require.Equal(t, "10.0.0.2:8000", address)
 			finish()

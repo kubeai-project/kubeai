@@ -31,7 +31,7 @@ func (b *systemOneBackend) LookupModel(_ context.Context, name, adapter string, 
 	}
 	return b.model, nil
 }
-func (b *systemOneBackend) ScaleAtLeastOneReplica(context.Context, string) error {
+func (b *systemOneBackend) ScaleAtLeastOneReplica(context.Context, string, string) error {
 	b.scaled.Add(1)
 	return nil
 }

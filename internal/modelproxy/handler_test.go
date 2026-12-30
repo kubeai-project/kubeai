@@ -294,7 +294,7 @@ func (t *testModelInterface) LookupModel(ctx context.Context, model, adapter str
 	return nil, nil
 }
 
-func (t *testModelInterface) ScaleAtLeastOneReplica(ctx context.Context, model string) error {
+func (t *testModelInterface) ScaleAtLeastOneReplica(ctx context.Context, namespace, model string) error {
 	return nil
 }
 

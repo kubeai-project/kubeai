@@ -57,6 +57,10 @@ type Request struct {
 	Model   string
 	Adapter string
 
+	// ModelNamespace is the namespace of the Model that the request was
+	// resolved to. Model names are only unique within a namespace.
+	ModelNamespace string
+
 	LoadBalancing k8sv1.LoadBalancing
 
 	Prefix string
@@ -265,6 +269,7 @@ func (r *Request) lookupModel(ctx context.Context, client ModelClient, path stri
 		}
 	}
 
+	r.ModelNamespace = model.Namespace
 	r.LoadBalancing = model.Spec.LoadBalancing
 
 	if infReq, ok := r.modelRequest.(inferenceRequest); ok {
