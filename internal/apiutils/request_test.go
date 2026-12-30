@@ -60,6 +60,20 @@ func TestParseRequest(t *testing.T) {
 			expPrefix: "test-prefi", // "test-prefix" (max 10) --> "test-prefi"
 		},
 		{
+			name:      "openai chat completion with a single stop sequence",
+			body:      `{"model": "test-model", "messages": [{"role": "user", "content": "test"}], "stop": "END"}`,
+			path:      "/v1/chat/completions",
+			expModel:  "test-model",
+			expPrefix: "test",
+		},
+		{
+			name:      "openai legacy completion with a single stop sequence",
+			body:      `{"model": "test-model", "prompt": "test", "stop": "\n"}`,
+			path:      "/v1/completions",
+			expModel:  "test-model",
+			expPrefix: "test",
+		},
+		{
 			name:     "rerank request",
 			body:     `{"model": "test-model", "query": "q", "documents": ["d1", "d2"]}`,
 			path:     "/v1/rerank",

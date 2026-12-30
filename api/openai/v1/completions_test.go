@@ -183,6 +183,48 @@ func TestCompletionRequest_JSON(t *testing.T) {
 	}
 }
 
+func TestStopSequences_JSON(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+		exp  v1.StopSequences
+		// expJSON is the marshalled value if it differs from json.
+		expJSON string
+	}{
+		{name: "string", json: `"END"`, exp: v1.StopSequences{"END"}, expJSON: `["END"]`},
+		{name: "array", json: `["END","STOP"]`, exp: v1.StopSequences{"END", "STOP"}},
+		{name: "empty array", json: `[]`, exp: v1.StopSequences{}},
+		{name: "null", json: `null`, exp: nil, expJSON: `[]`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var stop v1.StopSequences
+			require.NoError(t, json.Unmarshal([]byte(c.json), &stop))
+			require.Equal(t, c.exp, stop)
+
+			jsn, err := json.Marshal(stop)
+			require.NoError(t, err)
+			if c.expJSON == "" {
+				c.expJSON = c.json
+			}
+			require.Equal(t, c.expJSON, string(jsn))
+		})
+	}
+
+	for _, invalid := range []string{`1`, `{}`, `["END", 1]`} {
+		var stop v1.StopSequences
+		require.ErrorContains(t, json.Unmarshal([]byte(invalid), &stop), "stop must be either a string or an array of strings")
+	}
+
+	t.Run("null in a request is left out", func(t *testing.T) {
+		var req v1.CompletionRequest
+		require.NoError(t, json.Unmarshal([]byte(`{"model":"m","prompt":"p","stop":null}`), &req))
+		jsn, err := json.Marshal(req)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"model":"m","prompt":"p"}`, string(jsn))
+	})
+}
+
 func TestCompletionResponse_JSON(t *testing.T) {
 	cases := []struct {
 		name          string

@@ -2,6 +2,8 @@ package v1
 
 import (
 	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
 )
 
 // CompletionRequest represents a request structure for completion API.
@@ -86,7 +88,7 @@ type CompletionRequest struct {
 	// Stop specifies up to 4 sequences where the API will stop generating further tokens.
 	// The returned text will not contain the stop sequence.
 	// +optional
-	Stop []string `json:"stop,omitzero"`
+	Stop StopSequences `json:"stop,omitzero"`
 
 	// Stream determines whether to stream back partial progress. If set, tokens will be sent as
 	// data-only server-sent events as they become available, with the stream terminated by a
@@ -121,6 +123,31 @@ type CompletionRequest struct {
 
 	// Unknown fields should be preserved to fully support the extended set of fields that backends such as vLLM support.
 	Unknown jsontext.Value `json:",embed"`
+}
+
+// StopSequences is the value of "stop" in requests. Clients can send either
+// a single string or an array of strings. A single string is stored, and
+// marshalled, as an array with one element, which has the same meaning.
+type StopSequences []string
+
+// UnmarshalJSON implements custom unmarshaling for StopSequences
+func (s *StopSequences) UnmarshalJSON(data []byte) error {
+	var str *string
+	if err := json.Unmarshal(data, &str); err == nil {
+		*s = nil
+		if str != nil {
+			*s = StopSequences{*str}
+		}
+		return nil
+	}
+
+	var arr []string
+	if err := json.Unmarshal(data, &arr); err == nil {
+		*s = arr
+		return nil
+	}
+
+	return errors.New("stop must be either a string or an array of strings")
 }
 
 func (r *CompletionRequest) GetModel() string {
