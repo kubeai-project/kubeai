@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 
 	"github.com/kubeai-project/kubeai/internal/apiutils"
 )
@@ -28,7 +29,20 @@ func (h *Handler) parseProxyRequest(r *http.Request) (*proxyRequest, error) {
 		status: http.StatusOK,
 	}
 
-	apiReq, err := apiutils.ParseRequestWithQuery(r.Context(), h.modelClient, r.Body, r.URL.Path, r.URL.Query(), r.Header)
+	var (
+		query url.Values
+		err   error
+	)
+	if r.URL.Path == apiutils.RealtimePath {
+		query, err = url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return pr, fmt.Errorf("%w: parse query: %w", apiutils.ErrBadRequest, err)
+		}
+	} else {
+		query = r.URL.Query()
+	}
+
+	apiReq, err := apiutils.ParseRequestWithQuery(r.Context(), h.modelClient, r.Body, r.URL.Path, query, r.Header)
 	if err != nil {
 		return pr, err
 	}

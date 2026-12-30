@@ -549,6 +549,22 @@ func TestRealtimeErrors(t *testing.T) {
 		require.Zero(t, backend.acquired.Load())
 	})
 
+	t.Run("malformed query parameter", func(t *testing.T) {
+		metricstest.Init(t)
+		backend := &messagesBackend{
+			systemOneBackend: systemOneBackend{
+				model: &k8sv1.Model{Spec: k8sv1.ModelSpec{Features: []k8sv1.ModelFeature{k8sv1.ModelFeatureTextGeneration}}},
+			},
+		}
+		h := NewHandler(nil, modelproxy.NewHandler(backend, backend, 0, nil))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, newWSRequest("/openai/v1/realtime?model=decision&model=%zz"))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Empty(t, backend.name)
+		require.Zero(t, backend.scaled.Load())
+		require.Zero(t, backend.acquired.Load())
+	})
+
 	t.Run("unknown model", func(t *testing.T) {
 		metricstest.Init(t)
 		backend := &messagesBackend{
