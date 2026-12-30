@@ -147,8 +147,10 @@ func (r *ModelReconciler) finalizeCache(ctx context.Context, model *kubeaiv1.Mod
 		pvcExists = true
 	}
 
-	if !pvcExists || pvc.DeletionTimestamp != nil {
-		// If the PVC is not found or is already being deleted, delete all cache jobs and pods.
+	if !pvcExists || pvc.DeletionTimestamp != nil || pvc.Status.Phase == corev1.ClaimPending {
+		// If the PVC is not found, is already being deleted, or was never bound to a volume
+		// (e.g. the StorageClass does not exist), delete all cache jobs and pods.
+		// An unbound PVC has no cached data to evict and an eviction Pod would never be scheduled.
 		// No need trying to update the PVC annotations or perform other cleanup.
 		if err := r.deleteAllCacheJobsAndPods(ctx, model); err != nil {
 			return fmt.Errorf("deleting all cache jobs and pods: %w", err)

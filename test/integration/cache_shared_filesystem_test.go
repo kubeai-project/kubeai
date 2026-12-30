@@ -51,6 +51,10 @@ func TestCacheSharedFilesystem(t *testing.T) {
 	require.Equal(t, ptr.To("my-storage-class"), pvc.Spec.StorageClassName)
 	require.Equal(t, "my-pv", pvc.Spec.VolumeName)
 
+	// Mark the PVC as bound because envtest does not run a PV controller.
+	pvc.Status.Phase = corev1.ClaimBound
+	require.NoError(t, testK8sClient.Status().Update(testCtx, pvc))
+
 	// Assert that the model loader Job is created
 	loaderJob := &batchv1.Job{}
 	require.EventuallyWithT(t, func(t *assert.CollectT) {
@@ -168,6 +172,36 @@ func TestCacheSharedFilesystem(t *testing.T) {
 			assert.Len(t, jobPodList.Items, 0)
 		}
 	}, 5*time.Second, time.Second/10, "All Job Pods should be deleted")
+}
+
+// TestCacheSharedFilesystemUnboundPVC tests that a Model can be deleted when its cache PVC
+// was never bound, for example because the configured StorageClass does not exist.
+func TestCacheSharedFilesystemUnboundPVC(t *testing.T) {
+	const cacheProfileName = "unbound-cache"
+	sysCfg := baseSysCfg(t)
+	sysCfg.CacheProfiles = map[string]config.CacheProfile{
+		cacheProfileName: {SharedFilesystem: &config.CacheSharedFilesystem{StorageClassName: "does-not-exist"}},
+	}
+	initTest(t, sysCfg)
+
+	m := modelForTest(t)
+	m.Spec.CacheProfile = cacheProfileName
+	require.NoError(t, testK8sClient.Create(testCtx, m))
+
+	// The loader Job is created after the PVC and the Model finalizer.
+	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		assert.NoError(t, testK8sClient.Get(testCtx, types.NamespacedName{
+			Namespace: m.Namespace,
+			Name:      fmt.Sprintf("load-cache-%s", m.Name),
+		}, &batchv1.Job{}))
+	}, 15*time.Second, time.Second/10, "Loader Job should be created")
+
+	require.NoError(t, testK8sClient.Delete(testCtx, m), "Model deletion should succeed")
+
+	require.EventuallyWithT(t, func(t *assert.CollectT) {
+		err := testK8sClient.Get(testCtx, client.ObjectKeyFromObject(m), m)
+		assert.True(t, apierrors.IsNotFound(err), "expected not found, got: %v", err)
+	}, 5*time.Second, time.Second/10, "Model should be finalized")
 }
 
 func TestCacheSharedFilesystemCustomStorageSize(t *testing.T) {
