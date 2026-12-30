@@ -86,6 +86,12 @@ func TestParseRequest(t *testing.T) {
 			expModel: "test-model",
 		},
 		{
+			name:     "realtime trimmed model query param",
+			body:     "",
+			path:     "/v1/realtime?model=%20test-model%20",
+			expModel: "test-model",
+		},
+		{
 			name:       "realtime model and adapter query param",
 			body:       "",
 			path:       "/v1/realtime?model=test-model_test-adapter",
@@ -115,6 +121,16 @@ func TestParseRequest(t *testing.T) {
 
 	t.Run("realtime missing model query param", func(t *testing.T) {
 		_, err := ParseRequest(context.Background(), &mockModelClient{}, nil, RealtimePath, nil)
+		require.ErrorIs(t, err, ErrBadRequest)
+	})
+
+	t.Run("realtime duplicate model query param", func(t *testing.T) {
+		_, err := ParseRequest(context.Background(), &mockModelClient{}, nil, RealtimePath+"?model=a&model=b", nil)
+		require.ErrorIs(t, err, ErrBadRequest)
+	})
+
+	t.Run("realtime identical duplicate model query param", func(t *testing.T) {
+		_, err := ParseRequest(context.Background(), &mockModelClient{}, nil, RealtimePath+"?model=a&model=a", nil)
 		require.ErrorIs(t, err, ErrBadRequest)
 	})
 

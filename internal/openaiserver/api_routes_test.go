@@ -305,23 +305,37 @@ func TestAPIRouteAllowlist(t *testing.T) {
 func TestRealtimeWebSocketProxy(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
-		reqModel       string
+		rawQuery       string
+		reqModelMetric string
 		wantModel      string
 		wantAdapter    string
 		wantQueryModel string
+		wantExtraQuery string
 	}{
 		{
 			name:           "base model",
-			reqModel:       "decision",
+			rawQuery:       "model=decision&trace=1",
+			reqModelMetric: "decision",
 			wantModel:      "decision",
 			wantQueryModel: "decision",
+			wantExtraQuery: "1",
+		},
+		{
+			name:           "trimmed base model",
+			rawQuery:       "model=%20decision%20&trace=keep",
+			reqModelMetric: "decision",
+			wantModel:      "decision",
+			wantQueryModel: "decision",
+			wantExtraQuery: "keep",
 		},
 		{
 			name:           "model with adapter",
-			reqModel:       "decision_lora-a",
+			rawQuery:       "model=%20decision_lora-a%20&trace=2",
+			reqModelMetric: "decision_lora-a",
 			wantModel:      "decision",
 			wantAdapter:    "lora-a",
 			wantQueryModel: "lora-a",
+			wantExtraQuery: "2",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -330,7 +344,8 @@ func TestRealtimeWebSocketProxy(t *testing.T) {
 			upstreamDone := make(chan error, 1)
 
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/v1/realtime" || r.URL.Query().Get("model") != tc.wantQueryModel {
+				q := r.URL.Query()
+				if r.Method != http.MethodGet || r.URL.Path != "/v1/realtime" || len(q["model"]) != 1 || q.Get("model") != tc.wantQueryModel || q.Get("trace") != tc.wantExtraQuery {
 					upstreamDone <- fmt.Errorf("unexpected upstream request: %s %s", r.Method, r.URL.String())
 					http.Error(w, "bad upstream request", http.StatusBadRequest)
 					return
@@ -399,8 +414,8 @@ func TestRealtimeWebSocketProxy(t *testing.T) {
 			const wsKey = "dGhlIHNhbXBsZSBub25jZQ=="
 			_, err = fmt.Fprintf(
 				conn,
-				"GET /openai/v1/realtime?model=%s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\nX-Label-Selector: pool=rt\r\n\r\n",
-				tc.reqModel, proxyAddr, wsKey,
+				"GET /openai/v1/realtime?%s HTTP/1.1\r\nHost: %s\r\nConnection: keep-alive, Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\nX-Label-Selector: pool=rt\r\n\r\n",
+				tc.rawQuery, proxyAddr, wsKey,
 			)
 			require.NoError(t, err)
 
@@ -412,7 +427,7 @@ func TestRealtimeWebSocketProxy(t *testing.T) {
 			require.NotEmpty(t, resp.Header.Get("Sec-WebSocket-Accept"))
 
 			<-upstreamReady
-			metricstest.RequireActiveRequestsMetric(t, metricstest.Collect(t), tc.reqModel, 1)
+			metricstest.RequireActiveRequestsMetric(t, metricstest.Collect(t), tc.reqModelMetric, 1)
 
 			_, err = conn.Write([]byte("audio-ping"))
 			require.NoError(t, err)
@@ -444,7 +459,7 @@ func TestRealtimeWebSocketProxy(t *testing.T) {
 						for _, dp := range sum.DataPoints {
 							modelVal, _ := dp.Attributes.Value(metrics.AttrRequestModel)
 							typeVal, _ := dp.Attributes.Value(metrics.AttrRequestType)
-							if modelVal.AsString() == tc.reqModel && typeVal.AsString() == metrics.AttrRequestTypeHTTP {
+							if modelVal.AsString() == tc.reqModelMetric && typeVal.AsString() == metrics.AttrRequestTypeHTTP {
 								return dp.Value == 0
 							}
 						}
@@ -452,7 +467,7 @@ func TestRealtimeWebSocketProxy(t *testing.T) {
 				}
 				return false
 			}, 2*time.Second, 10*time.Millisecond)
-			metricstest.RequireActiveRequestsMetric(t, metricstest.Collect(t), tc.reqModel, 0)
+			metricstest.RequireActiveRequestsMetric(t, metricstest.Collect(t), tc.reqModelMetric, 0)
 
 			require.Equal(t, tc.wantModel, backend.name)
 			require.Equal(t, tc.wantAdapter, backend.adapter)
@@ -463,30 +478,105 @@ func TestRealtimeWebSocketProxy(t *testing.T) {
 }
 
 func TestRealtimeErrors(t *testing.T) {
-	metricstest.Init(t)
-	backend := &messagesBackend{
-		systemOneBackend: systemOneBackend{
-			model: &k8sv1.Model{Spec: k8sv1.ModelSpec{Features: []k8sv1.ModelFeature{k8sv1.ModelFeatureTextGeneration}}},
-		},
+	newWSRequest := func(target string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "websocket")
+		return r
 	}
-	h := NewHandler(nil, modelproxy.NewHandler(backend, backend, 0, nil))
+
+	t.Run("missing websocket upgrade", func(t *testing.T) {
+		metricstest.Init(t)
+		backend := &messagesBackend{
+			systemOneBackend: systemOneBackend{
+				model: &k8sv1.Model{Spec: k8sv1.ModelSpec{Features: []k8sv1.ModelFeature{k8sv1.ModelFeatureTextGeneration}}},
+			},
+		}
+		h := NewHandler(nil, modelproxy.NewHandler(backend, backend, 0, nil))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openai/v1/realtime?model=decision", nil))
+		require.Equal(t, http.StatusUpgradeRequired, rec.Code)
+		require.Equal(t, "websocket", rec.Header().Get("Upgrade"))
+		require.Zero(t, backend.scaled.Load())
+		require.Zero(t, backend.acquired.Load())
+	})
+
+	t.Run("connection upgrade without websocket", func(t *testing.T) {
+		metricstest.Init(t)
+		backend := &messagesBackend{
+			systemOneBackend: systemOneBackend{
+				model: &k8sv1.Model{Spec: k8sv1.ModelSpec{Features: []k8sv1.ModelFeature{k8sv1.ModelFeatureTextGeneration}}},
+			},
+		}
+		h := NewHandler(nil, modelproxy.NewHandler(backend, backend, 0, nil))
+		r := httptest.NewRequest(http.MethodGet, "/openai/v1/realtime?model=decision", nil)
+		r.Header.Set("Connection", "Upgrade")
+		r.Header.Set("Upgrade", "h2c")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		require.Equal(t, http.StatusUpgradeRequired, rec.Code)
+		require.Zero(t, backend.scaled.Load())
+		require.Zero(t, backend.acquired.Load())
+	})
 
 	t.Run("missing model query parameter", func(t *testing.T) {
+		metricstest.Init(t)
+		backend := &messagesBackend{
+			systemOneBackend: systemOneBackend{
+				model: &k8sv1.Model{Spec: k8sv1.ModelSpec{Features: []k8sv1.ModelFeature{k8sv1.ModelFeatureTextGeneration}}},
+			},
+		}
+		h := NewHandler(nil, modelproxy.NewHandler(backend, backend, 0, nil))
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openai/v1/realtime", nil))
+		h.ServeHTTP(rec, newWSRequest("/openai/v1/realtime"))
 		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Zero(t, backend.scaled.Load())
+		require.Zero(t, backend.acquired.Load())
+	})
+
+	t.Run("duplicate model query parameter", func(t *testing.T) {
+		metricstest.Init(t)
+		backend := &messagesBackend{
+			systemOneBackend: systemOneBackend{
+				model: &k8sv1.Model{Spec: k8sv1.ModelSpec{Features: []k8sv1.ModelFeature{k8sv1.ModelFeatureTextGeneration}}},
+			},
+		}
+		h := NewHandler(nil, modelproxy.NewHandler(backend, backend, 0, nil))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, newWSRequest("/openai/v1/realtime?model=decision&model=other"))
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Zero(t, backend.scaled.Load())
+		require.Zero(t, backend.acquired.Load())
 	})
 
 	t.Run("unknown model", func(t *testing.T) {
+		metricstest.Init(t)
+		backend := &messagesBackend{
+			systemOneBackend: systemOneBackend{
+				model: &k8sv1.Model{Spec: k8sv1.ModelSpec{Features: []k8sv1.ModelFeature{k8sv1.ModelFeatureTextGeneration}}},
+			},
+		}
+		h := NewHandler(nil, modelproxy.NewHandler(backend, backend, 0, nil))
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/openai/v1/realtime?model=missing", nil))
+		h.ServeHTTP(rec, newWSRequest("/openai/v1/realtime?model=missing"))
 		require.Equal(t, http.StatusNotFound, rec.Code)
+		require.Zero(t, backend.scaled.Load())
+		require.Zero(t, backend.acquired.Load())
 	})
 
 	t.Run("method not allowed", func(t *testing.T) {
+		metricstest.Init(t)
+		backend := &messagesBackend{
+			systemOneBackend: systemOneBackend{
+				model: &k8sv1.Model{Spec: k8sv1.ModelSpec{Features: []k8sv1.ModelFeature{k8sv1.ModelFeatureTextGeneration}}},
+			},
+		}
+		h := NewHandler(nil, modelproxy.NewHandler(backend, backend, 0, nil))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/openai/v1/realtime?model=decision", nil))
 		require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
 		require.Equal(t, http.MethodGet, rec.Header().Get("Allow"))
+		require.Zero(t, backend.scaled.Load())
+		require.Zero(t, backend.acquired.Load())
 	})
 }

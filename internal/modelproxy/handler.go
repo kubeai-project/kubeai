@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 
 	v1 "github.com/kubeai-project/kubeai/api/k8s/v1"
 	"github.com/kubeai-project/kubeai/internal/apiutils"
@@ -66,11 +67,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "systemone requires POST", http.StatusMethodNotAllowed)
 		return
 	}
-	if r.URL.Path == apiutils.RealtimePath && r.Method != http.MethodGet {
-		w.Header().Set("Allow", http.MethodGet)
-		pr := &proxyRequest{http: r}
-		pr.sendErrorResponse(w, http.StatusMethodNotAllowed, "realtime requires GET")
-		return
+	if r.URL.Path == apiutils.RealtimePath {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			pr := &proxyRequest{http: r}
+			pr.sendErrorResponse(w, http.StatusMethodNotAllowed, "realtime requires GET")
+			return
+		}
+		if !isWebSocketUpgrade(r) {
+			w.Header().Set("Upgrade", "websocket")
+			pr := &proxyRequest{http: r}
+			pr.sendErrorResponse(w, http.StatusUpgradeRequired, "realtime requires WebSocket upgrade")
+			return
+		}
 	}
 	log.Printf("url: %v", r.URL)
 
@@ -188,4 +197,20 @@ func (h *Handler) isRetryCode(status int) bool {
 		_, retry = defaultRetryCodes[status]
 	}
 	return retry
+}
+
+func headerHasToken(h http.Header, key, token string) bool {
+	for _, val := range h.Values(key) {
+		for _, part := range strings.Split(val, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isWebSocketUpgrade(r *http.Request) bool {
+	return headerHasToken(r.Header, "Connection", "upgrade") &&
+		headerHasToken(r.Header, "Upgrade", "websocket")
 }

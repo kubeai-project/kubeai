@@ -105,10 +105,14 @@ func anthropicErrorType(status int) string {
 // read (i.e. if the body was inspected to determine the model).
 func (pr *proxyRequest) httpRequest() *http.Request {
 	clone := pr.http.Clone(pr.http.Context())
-	if pr.http.URL.Path == apiutils.RealtimePath && pr.Adapter != "" {
+	if pr.http.URL.Path == apiutils.RealtimePath {
 		urlCopy := *pr.http.URL
 		q := urlCopy.Query()
-		q.Set("model", pr.Adapter)
+		if pr.Adapter != "" {
+			q.Set("model", pr.Adapter)
+		} else {
+			q.Set("model", pr.Model)
+		}
 		urlCopy.RawQuery = q.Encode()
 		clone.URL = &urlCopy
 	}

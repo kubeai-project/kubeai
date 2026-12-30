@@ -97,7 +97,15 @@ func ParseRequestWithQuery(ctx context.Context, client ModelClient, body io.Read
 	r.Selectors = headers.Values("X-Label-Selector")
 
 	if path == RealtimePath {
-		model := strings.TrimSpace(query.Get("model"))
+		models := query["model"]
+		if len(models) > 1 {
+			return nil, fmt.Errorf("%w: reading model from query: duplicate 'model' query parameter", ErrBadRequest)
+		}
+		var rawModel string
+		if len(models) == 1 {
+			rawModel = models[0]
+		}
+		model := strings.TrimSpace(rawModel)
 		if model == "" {
 			return nil, fmt.Errorf("%w: reading model from query: missing 'model' query parameter", ErrBadRequest)
 		}
