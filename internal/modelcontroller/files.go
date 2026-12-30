@@ -3,13 +3,16 @@ package modelcontroller
 import (
 	"context"
 	"fmt"
+	"hash/fnv"
 	"reflect"
 	"strings"
 
 	kubeaiv1 "github.com/kubeai-project/kubeai/api/k8s/v1"
+	"github.com/kubeai-project/kubeai/internal/k8sutils"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/rand"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -116,4 +119,21 @@ func patchFileVolumes(spec *corev1.PodSpec, model *kubeaiv1.Model) {
 // ConfigMap keys must consist of alphanumeric characters, '-', '_' or '.'
 func fileConfigMapKey(filePath string) string {
 	return strings.ReplaceAll(filePath, "/", "_")
+}
+
+// modelPodHash returns the hash used to tell whether a Pod is up to date.
+// Model files are mounted with subPath, and a subPath mount never sees
+// ConfigMap updates, so the file content is part of the hash: a content
+// change then replaces the Pods. Models without files keep the plain PodSpec
+// hash, so their Pods are not replaced on upgrade.
+func modelPodHash(spec corev1.PodSpec, model *kubeaiv1.Model) string {
+	if len(model.Spec.Files) == 0 {
+		return k8sutils.PodHash(spec)
+	}
+	hasher := fnv.New32a()
+	k8sutils.DeepHashObject(hasher, struct {
+		Spec  corev1.PodSpec
+		Files []kubeaiv1.File
+	}{spec, model.Spec.Files})
+	return rand.SafeEncodeString(fmt.Sprint(hasher.Sum32()))
 }
