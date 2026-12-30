@@ -83,14 +83,14 @@ modelServers:
       amd-gpu: "lmsysorg/sglang:v0.5.18-rocm700-mi30x"
   LlamaCpp:
     images:
-      # Tags carry the llama.cpp daily build number, not the release tag.
+      # Tags carry the llama.cpp release version.
       # Only the "server" target is needed: KubeAI runs llama-server directly.
-      default: "ghcr.io/ggml-org/llama.cpp:server-b10680"
-      cpu: "ghcr.io/ggml-org/llama.cpp:server-b10680"
-      # CUDA 12.8. The CUDA 13 build is "server-cuda13-b10680" via .spec.image.
-      nvidia-gpu: "ghcr.io/ggml-org/llama.cpp:server-cuda-b10680"
-      amd-gpu: "ghcr.io/ggml-org/llama.cpp:server-rocm-b10680"
-      gh200: "ghcr.io/ggml-org/llama.cpp:server-cuda-b10680"
+      default: "ghcr.io/ggml-org/llama.cpp:server-v1.2.0"
+      cpu: "ghcr.io/ggml-org/llama.cpp:server-v1.2.0"
+      # CUDA 12.8. The CUDA 13 build is "server-cuda13-v1.2.0" via .spec.image.
+      nvidia-gpu: "ghcr.io/ggml-org/llama.cpp:server-cuda-v1.2.0"
+      amd-gpu: "ghcr.io/ggml-org/llama.cpp:server-rocm-v1.2.0"
+      gh200: "ghcr.io/ggml-org/llama.cpp:server-cuda-v1.2.0"
 
 modelLoading:
   image: "ghcr.io/kubeai-project/kubeai-model-loader:v0.14.0"
