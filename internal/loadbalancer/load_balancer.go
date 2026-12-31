@@ -145,8 +145,9 @@ func (r *LoadBalancer) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Re
 func getEndpointAdapters(pod corev1.Pod) map[string]struct{} {
 	adapters := map[string]struct{}{}
 
-	for k := range pod.GetLabels() {
-		if strings.HasPrefix(k, v1.PodAdapterLabelPrefix) {
+	for k, v := range pod.GetLabels() {
+		// The value is empty if the adapter is not loaded (anymore).
+		if v != "" && strings.HasPrefix(k, v1.PodAdapterLabelPrefix) {
 			adapters[strings.TrimPrefix(k, v1.PodAdapterLabelPrefix)] = struct{}{}
 		}
 	}

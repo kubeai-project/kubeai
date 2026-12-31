@@ -21,6 +21,8 @@ const (
 // of the adapter URL.
 // At request-time, the endpoint resolver will inspect these labels to determine which adapters
 // are loaded in the pod.
+// Adapters are lost when the server container restarts. The labels are reset in that case, so
+// that the adapters are loaded again and the pod gets no requests for them until then.
 func (r *ModelReconciler) reconcileAdapters(ctx context.Context, pods []*corev1.Pod, adapters []v1.Adapter) error {
 	type reconcileParam struct {
 		pod         *corev1.Pod
@@ -45,13 +47,21 @@ func (r *ModelReconciler) reconcileAdapters(ctx context.Context, pods []*corev1.
 			continue
 		}
 
+		if serverRestartedSinceAdapterLoad(pod) {
+			if err := r.updatePodAdaptersNotLoaded(ctx, pod); err != nil {
+				return fmt.Errorf("reset adapter labels of restarted pod %q: %w", pod.Namespace+"/"+pod.Name, err)
+			}
+		}
+
 		deletionCandidates := getLabelledAdapters(pod)
 
 		for _, adapter := range adapters {
-			if k8sutils.GetLabel(pod, v1.PodAdapterLabel(adapter.Name)) != k8sutils.StringHash(adapter.URL) {
+			label := k8sutils.GetLabel(pod, v1.PodAdapterLabel(adapter.Name))
+			if label != k8sutils.StringHash(adapter.URL) {
 				param.toEnsure = append(param.toEnsure, adapter)
-			} else {
-				// Matches, so don't delete.
+			}
+			if label == "" || label == k8sutils.StringHash(adapter.URL) {
+				// Not loaded or matches, so don't delete.
 				delete(deletionCandidates, adapter.Name)
 			}
 		}
@@ -87,7 +97,7 @@ func (r *ModelReconciler) reconcileAdapters(ctx context.Context, pods []*corev1.
 					return fmt.Errorf("load vllm adapter %q: %w", adapter.Name, err)
 				}
 			}
-			if err := r.updatePodAddLabel(ctx, param.pod, v1.PodAdapterLabel(adapter.Name), k8sutils.StringHash(adapter.URL)); err != nil {
+			if err := r.updatePodAdapterLoaded(ctx, param.pod, adapter); err != nil {
 				return fmt.Errorf("update pod labels for pod %q: %w", param.pod.Namespace+"/"+param.pod.Name, err)
 			}
 		}
@@ -227,4 +237,59 @@ func getLabelledAdapters(pod *corev1.Pod) map[string]struct{} {
 		}
 	}
 	return ids
+}
+
+// updatePodAdapterLoaded labels the pod with the adapter and stores which server container the
+// adapter was loaded into.
+func (r *ModelReconciler) updatePodAdapterLoaded(ctx context.Context, pod *corev1.Pod, adapter v1.Adapter) error {
+	if status := serverContainerStatus(pod); status != nil {
+		k8sutils.SetAnnotation(pod, v1.PodAdaptersContainerIDAnnotation, status.ContainerID)
+	}
+	return r.updatePodAddLabel(ctx, pod, v1.PodAdapterLabel(adapter.Name), k8sutils.StringHash(adapter.URL))
+}
+
+// updatePodAdaptersNotLoaded empties the adapter labels of the pod. The keys are kept, because the
+// files of the adapters are still there. They have to be deleted if an adapter is removed from the
+// Model.
+func (r *ModelReconciler) updatePodAdaptersNotLoaded(ctx context.Context, pod *corev1.Pod) error {
+	for adapterID := range getLabelledAdapters(pod) {
+		pod.Labels[v1.PodAdapterLabel(adapterID)] = ""
+	}
+	if err := r.Update(ctx, pod); err != nil {
+		return fmt.Errorf("update pod labels: %w", err)
+	}
+	return nil
+}
+
+// serverRestartedSinceAdapterLoad returns true if the server container is not the one that the
+// labelled adapters were loaded into.
+func serverRestartedSinceAdapterLoad(pod *corev1.Pod) bool {
+	status := serverContainerStatus(pod)
+	if status == nil || status.ContainerID == "" || !hasLoadedAdapters(pod) {
+		return false
+	}
+	loadedInto := k8sutils.GetAnnotation(pod, v1.PodAdaptersContainerIDAnnotation)
+	if loadedInto == "" {
+		// The adapters were loaded by a version of KubeAI that did not store the container ID.
+		return status.RestartCount > 0
+	}
+	return loadedInto != status.ContainerID
+}
+
+func hasLoadedAdapters(pod *corev1.Pod) bool {
+	for adapterID := range getLabelledAdapters(pod) {
+		if pod.Labels[v1.PodAdapterLabel(adapterID)] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func serverContainerStatus(pod *corev1.Pod) *corev1.ContainerStatus {
+	for i := range pod.Status.ContainerStatuses {
+		if pod.Status.ContainerStatuses[i].Name == serverContainerName {
+			return &pod.Status.ContainerStatuses[i]
+		}
+	}
+	return nil
 }

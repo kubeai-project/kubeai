@@ -14,6 +14,8 @@ import (
 	"github.com/kubeai-project/kubeai/internal/metrics/metricstest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestAwaitBestHostBehavior(t *testing.T) {
@@ -526,4 +528,13 @@ func percentDifference(a, b float64) float64 {
 	diff := math.Abs(a - b)
 	avg := (a + b) / 2.0
 	return (diff / avg) * 100.0
+}
+
+func TestGetEndpointAdapters(t *testing.T) {
+	pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{
+		"app":                          "model",
+		v1.PodAdapterLabel("loaded"):   "some-hash",
+		v1.PodAdapterLabel("unloaded"): "",
+	}}}
+	require.Equal(t, map[string]struct{}{"loaded": {}}, getEndpointAdapters(pod))
 }
