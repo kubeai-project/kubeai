@@ -308,6 +308,14 @@ func (m *Messenger) sendBackendRequest(ctx context.Context, url string, body []b
 func (m *Messenger) sendResponse(req *msgRequest, body []byte, statusCode int) {
 	log.Printf("Sending response to message: %v", req.msg.LoggableID)
 
+	if !json.Valid(body) {
+		// Backends can respond with something other than JSON, for example a
+		// plain text error or an event stream. Send it as a JSON string,
+		// because the response can't be marshalled with an invalid raw body.
+		// Marshalling a string does not fail.
+		body, _ = json.Marshal(string(body))
+	}
+
 	response := struct {
 		Metadata   map[string]interface{} `json:"metadata"`
 		StatusCode int                    `json:"status_code"`
@@ -322,6 +330,11 @@ func (m *Messenger) sendResponse(req *msgRequest, body []byte, statusCode int) {
 	if err != nil {
 		log.Println("Error marshalling response:", err)
 		m.addConsecutiveError()
+		// Never acknowledge a request with an empty response.
+		if req.msg.Nackable() {
+			req.msg.Nack()
+		}
+		return
 	}
 
 	if err := m.responses.Send(req.ctx, &pubsub.Message{
