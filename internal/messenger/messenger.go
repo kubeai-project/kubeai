@@ -273,6 +273,11 @@ func (m *Messenger) parseMsgRequest(ctx context.Context, msg *pubsub.Message) (*
 	req.metadata = payload.Metadata
 	req.path = path
 
+	basePath, _, _ := strings.Cut(path, "?")
+	if basePath == apiutils.RealtimePath {
+		return req, fmt.Errorf("%w: realtime endpoint is not supported over message queue", apiutils.ErrBadRequest)
+	}
+
 	apiR, err := apiutils.ParseRequest(ctx, m.modelClient, bytes.NewReader(payload.Body), path, http.Header{})
 	if err != nil {
 		return req, err

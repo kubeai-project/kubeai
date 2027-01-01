@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 
 	"github.com/kubeai-project/kubeai/internal/apiutils"
 )
@@ -28,7 +29,20 @@ func (h *Handler) parseProxyRequest(r *http.Request) (*proxyRequest, error) {
 		status: http.StatusOK,
 	}
 
-	apiReq, err := apiutils.ParseRequest(r.Context(), h.modelClient, r.Body, r.URL.Path, r.Header)
+	var (
+		query url.Values
+		err   error
+	)
+	if r.URL.Path == apiutils.RealtimePath {
+		query, err = url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return pr, fmt.Errorf("%w: parse query: %w", apiutils.ErrBadRequest, err)
+		}
+	} else {
+		query = r.URL.Query()
+	}
+
+	apiReq, err := apiutils.ParseRequestWithQuery(r.Context(), h.modelClient, r.Body, r.URL.Path, query, r.Header)
 	if err != nil {
 		return pr, err
 	}
@@ -105,6 +119,17 @@ func anthropicErrorType(status int) string {
 // read (i.e. if the body was inspected to determine the model).
 func (pr *proxyRequest) httpRequest() *http.Request {
 	clone := pr.http.Clone(pr.http.Context())
+	if pr.http.URL.Path == apiutils.RealtimePath {
+		urlCopy := *pr.http.URL
+		q := urlCopy.Query()
+		if pr.Adapter != "" {
+			q.Set("model", pr.Adapter)
+		} else {
+			q.Set("model", pr.Model)
+		}
+		urlCopy.RawQuery = q.Encode()
+		clone.URL = &urlCopy
+	}
 	if pr.Body != nil {
 		clone.Body = io.NopCloser(bytes.NewReader(pr.Body))
 		// The buffered body has a known ContentLength. Keeping the incoming

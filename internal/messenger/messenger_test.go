@@ -2,6 +2,7 @@ package messenger
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -102,6 +103,22 @@ func TestHandleRequest_BackendResponseBody(t *testing.T) {
 			require.NoError(t, err)
 			resp.Ack()
 			require.JSONEq(t, c.want, string(resp.Body))
+		})
+	}
+}
+
+func TestParseMsgRequestRejectsRealtime(t *testing.T) {
+	m := &Messenger{}
+	for _, body := range []string{
+		`{"path":"/v1/realtime"}`,
+		`{"path":"/v1/realtime?model=decision"}`,
+		`{"path":"v1/realtime?model=decision"}`,
+	} {
+		t.Run(body, func(t *testing.T) {
+			_, err := m.parseMsgRequest(context.Background(), &pubsub.Message{Body: []byte(body)})
+			if !errors.Is(err, apiutils.ErrBadRequest) {
+				t.Fatalf("expected ErrBadRequest for %s, got %v", body, err)
+			}
 		})
 	}
 }
