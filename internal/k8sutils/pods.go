@@ -23,6 +23,17 @@ func PodIsReady(pod *corev1.Pod) bool {
 	return false
 }
 
+// PodIsTerminal returns true if the Pod is in a terminal phase (Failed or Succeeded).
+func PodIsTerminal(pod *corev1.Pod) bool {
+	return pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded
+}
+
+// PodIsActive returns true if the Pod is not terminating and not in a terminal phase,
+// matching Kubernetes ReplicaSet's IsPodActive semantics.
+func PodIsActive(pod *corev1.Pod) bool {
+	return pod.DeletionTimestamp == nil && !PodIsTerminal(pod)
+}
+
 // PodHash returns a hash value calculated from Pod spec.
 // Inspired by k8s.io/kubernetes/pkg/controller.ComputeHash()
 func PodHash(podSpec corev1.PodSpec) string {
